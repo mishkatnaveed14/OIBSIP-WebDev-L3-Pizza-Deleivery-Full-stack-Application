@@ -1,0 +1,104 @@
+require('dotenv').config();
+const http = require('http');
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+
+const connectDB = require('./config/db');
+const { sanitizeNoSqlPayload } = require('./middleware/validateMiddleware');
+const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware');
+const { startLowStockCronJob, stopLowStockCronJob } = require('./utils/lowStockCron');
+
+const authRoutes = require('./routes/authRoutes');
+const pizzaRoutes = require('./routes/pizzaRoutes');
+const inventoryRoutes = require('./routes/inventoryRoutes');
+const orderRoutes = require('./routes/orderRoutes');
+
+const app = express();
+
+// Trust proxy headers when deployed behind reverse proxies (rate-limit / IP detection)
+app.set('trust proxy', 1);
+
+// Security HTTP headers
+app.use(helmet());
+
+// Strict CORS configuration (explicit origin allowlist, never wildcard with credentials)
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173,http://localhost:3000')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow non-browser clients (Postman, curl, server-to-server) with no Origin header
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS policy blocked origin: ${origin}`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+// Body parsers with payload limits
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Block MongoDB operator injection ($gt, $ne, dotted keys)
+app.use(sanitizeNoSqlPayload);
+
+// Health check endpoint
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    success: true,
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/pizzas', pizzaRoutes);
+app.use('/api/inventory', inventoryRoutes);
+app.use('/api/orders', orderRoutes);
+
+// 404 & centralized error middleware
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+const PORT = Number(process.env.PORT) || 5000;
+const server = http.createServer(app);
+
+const startServer = async () => {
+  try {
+    await connectDB();
+    startLowStockCronJob();
+
+    server.listen(PORT, () => {
+      console.log(`Pizza Delivery API listening on port ${PORT} (${process.env.NODE_ENV || 'development'})`);
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error.message);
+    process.exit(1);
+  }
+};
+
+const shutdown = (signal) => {
+  console.log(`${signal} received. Shutting down gracefully...`);
+  stopLowStockCronJob();
+  server.close(() => {
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { app, server, startServer };
