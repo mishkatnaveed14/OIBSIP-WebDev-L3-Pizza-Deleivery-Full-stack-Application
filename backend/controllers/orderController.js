@@ -1,11 +1,11 @@
-const crypto = require('crypto');
 const Pizza = require('../models/Pizza');
 const InventoryItem = require('../models/InventoryItem');
 const Order = require('../models/Order');
 const { ORDER_STATUSES } = Order;
+const User = require('../models/User');
 const AppError = require('../utils/appError');
 const asyncHandler = require('../utils/asyncHandler');
-const { getRazorpayInstance } = require('../config/razorpay');
+const { getStripeInstance } = require('../config/stripe');
 const {
   aggregateRequiredIngredients,
   validateStockAvailability,
@@ -33,6 +33,36 @@ const SIZE_MULTIPLIERS = {
 };
 
 const roundCurrency = (val) => Math.round((val + Number.EPSILON) * 100) / 100;
+
+const getStripeCurrency = () =>
+  (process.env.STRIPE_CURRENCY || 'inr').trim().toLowerCase();
+
+const getAllowedClientOrigins = () =>
+  (process.env.CLIENT_URL || 'http://localhost:5173,http://localhost:3000')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+const resolveSafeRedirectUrl = (candidateUrl, fallbackUrl) => {
+  if (typeof candidateUrl !== 'string' || !candidateUrl.trim()) {
+    return fallbackUrl;
+  }
+
+  try {
+    const parsed = new URL(candidateUrl.trim());
+    const allowedOrigins = getAllowedClientOrigins();
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      allowedOrigins.includes(parsed.origin)
+    ) {
+      return candidateUrl.trim();
+    }
+  } catch {
+    // Fall back safely if malformed
+  }
+
+  return fallbackUrl;
+};
 
 /**
  * Resolves and validates raw cart items strictly from MongoDB records (never trusts client prices).
@@ -164,7 +194,7 @@ const buildResolvedOrderItems = async (rawItems) => {
 
 const computeOrderPricing = (resolvedItems) => {
   const subtotal = roundCurrency(resolvedItems.reduce((sum, item) => sum + item.subtotal, 0));
-  const tax = roundCurrency(subtotal * 0.05); // 5% GST
+  const tax = roundCurrency(subtotal * 0.05); // 5% tax
   const deliveryFee = subtotal >= 500 ? 0 : 40;
   const totalAmount = roundCurrency(subtotal + tax + deliveryFee);
 
@@ -186,6 +216,56 @@ const validateDeliveryAddress = (addressInput) => {
 };
 
 /**
+ * Shared idempotent order finalization used by both verifyPayment and Stripe webhook.
+ */
+const finalizePaidOrder = async ({ order, paymentIntentId, checkoutSessionId, paymentStatus, actorId }) => {
+  if (order.payment.status === 'paid' && order.stockDeducted) {
+    return order;
+  }
+
+  await deductStockForOrder(order.items);
+
+  order.payment.status = 'paid';
+  if (checkoutSessionId) order.payment.stripeCheckoutSessionId = checkoutSessionId;
+  if (paymentIntentId) order.payment.stripePaymentIntentId = paymentIntentId;
+  order.payment.stripePaymentStatus = paymentStatus || 'paid';
+  order.payment.paidAt = new Date();
+  order.stockDeducted = true;
+  order.status = 'Order Received';
+  order.statusHistory.push({
+    status: 'Order Received',
+    updatedAt: new Date(),
+    updatedBy: actorId || order.user,
+    note: 'Payment verified via Stripe',
+  });
+
+  await order.save();
+  emitOrderCreated(order);
+
+  checkAndNotifyLowStock().catch((err) => {
+    console.error('[Post-Order Low-Stock Check Error]', err.message);
+  });
+
+  User.findById(order.user)
+    .select('name email')
+    .then((customer) => {
+      if (customer?.email) {
+        return sendOrderConfirmationEmail({
+          to: customer.email,
+          name: customer.name,
+          order,
+        });
+      }
+      return null;
+    })
+    .catch((err) => {
+      console.error('[Order Confirmation Email Error]', err.message);
+    });
+
+  return order;
+};
+
+/**
  * POST /api/orders/preview
  * Computes authoritative order summary & checks stock availability before payment.
  */
@@ -201,14 +281,16 @@ const previewOrderSummary = asyncHandler(async (req, res) => {
     data: {
       items: resolvedItems,
       pricing,
+      currency: getStripeCurrency(),
     },
   });
 });
 
 /**
  * POST /api/orders/create
- * Validates items + stock, calculates totals server-side, creates Razorpay test-mode order,
- * and persists a pending Order document.
+ * Validates items + stock, calculates totals server-side, and creates either:
+ * - Stripe Checkout Session (default, returns checkoutUrl & sessionId)
+ * - Stripe PaymentIntent (when paymentFlow === 'payment_intent', returns clientSecret)
  */
 const createOrder = asyncHandler(async (req, res) => {
   const resolvedItems = await buildResolvedOrderItems(req.body.items);
@@ -217,15 +299,18 @@ const createOrder = asyncHandler(async (req, res) => {
     required: false,
     maxLen: 300,
   });
+  const paymentFlow =
+    req.body.paymentFlow === 'payment_intent' ? 'payment_intent' : 'checkout_session';
 
   const requiredMap = aggregateRequiredIngredients(resolvedItems);
   await validateStockAvailability(requiredMap);
 
   const pricing = computeOrderPricing(resolvedItems);
-  const amountInPaise = Math.round(pricing.totalAmount * 100);
+  const currency = getStripeCurrency();
+  const amountInMinorUnits = Math.round(pricing.totalAmount * 100);
 
-  if (amountInPaise < 100) {
-    throw new AppError('Order total must be at least INR 1.00.', 400);
+  if (amountInMinorUnits < 50) {
+    throw new AppError('Order total is below Stripe minimum charge amount.', 400);
   }
 
   const order = new Order({
@@ -235,8 +320,9 @@ const createOrder = asyncHandler(async (req, res) => {
     deliveryAddress,
     notes,
     payment: {
-      method: 'razorpay',
+      method: 'stripe',
       status: 'pending',
+      currency,
     },
     status: 'Order Received',
     statusHistory: [
@@ -244,67 +330,199 @@ const createOrder = asyncHandler(async (req, res) => {
         status: 'Order Received',
         updatedAt: new Date(),
         updatedBy: req.user._id,
-        note: 'Order initialized awaiting payment verification',
+        note: 'Order initialized awaiting Stripe payment',
       },
     ],
   });
 
-  const razorpay = getRazorpayInstance();
-  const razorpayOrder = await razorpay.orders.create({
-    amount: amountInPaise,
-    currency: 'INR',
-    receipt: order.orderNumber,
-    notes: {
+  const stripe = getStripeInstance();
+
+  if (paymentFlow === 'payment_intent') {
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: amountInMinorUnits,
+      currency,
+      automatic_payment_methods: { enabled: true },
+      receipt_email: req.user.email,
+      metadata: {
+        orderId: order._id.toString(),
+        orderNumber: order.orderNumber,
+        userId: req.user._id.toString(),
+      },
+    });
+
+    order.payment.stripePaymentIntentId = paymentIntent.id;
+    order.payment.stripePaymentStatus = paymentIntent.status;
+    await order.save();
+
+    return res.status(201).json({
+      success: true,
+      message: 'Order created. Confirm payment using Stripe clientSecret.',
+      data: {
+        order,
+        paymentFlow: 'payment_intent',
+        paymentIntentId: paymentIntent.id,
+        clientSecret: paymentIntent.client_secret,
+        publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '',
+      },
+    });
+  }
+
+  const clientBase = getAllowedClientOrigins()[0] || 'http://localhost:5173';
+  const defaultSuccessUrl = `${clientBase}/order-success?session_id={CHECKOUT_SESSION_ID}&order_id=${order._id}`;
+  const defaultCancelUrl = `${clientBase}/order-cancelled?order_id=${order._id}`;
+
+  const successUrl = resolveSafeRedirectUrl(req.body.successUrl, defaultSuccessUrl);
+  const cancelUrl = resolveSafeRedirectUrl(req.body.cancelUrl, defaultCancelUrl);
+
+  const lineItems = resolvedItems.map((item) => ({
+    price_data: {
+      currency,
+      product_data: {
+        name: `${item.name} (${item.size})`,
+      },
+      unit_amount: Math.round(item.unitPrice * 100),
+    },
+    quantity: item.quantity,
+  }));
+
+  if (pricing.tax > 0) {
+    lineItems.push({
+      price_data: {
+        currency,
+        product_data: { name: 'Taxes (5%)' },
+        unit_amount: Math.round(pricing.tax * 100),
+      },
+      quantity: 1,
+    });
+  }
+
+  if (pricing.deliveryFee > 0) {
+    lineItems.push({
+      price_data: {
+        currency,
+        product_data: { name: 'Delivery Fee' },
+        unit_amount: Math.round(pricing.deliveryFee * 100),
+      },
+      quantity: 1,
+    });
+  }
+
+  const session = await stripe.checkout.sessions.create({
+    mode: 'payment',
+    payment_method_types: ['card'],
+    customer_email: req.user.email,
+    line_items: lineItems,
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+    metadata: {
+      orderId: order._id.toString(),
       orderNumber: order.orderNumber,
       userId: req.user._id.toString(),
     },
   });
 
-  order.payment.razorpayOrderId = razorpayOrder.id;
+  order.payment.stripeCheckoutSessionId = session.id;
+  order.payment.stripePaymentStatus = session.payment_status || 'unpaid';
   await order.save();
 
-  res.status(201).json({
+  return res.status(201).json({
     success: true,
-    message: 'Order created. Complete Razorpay test payment to confirm.',
+    message: 'Order created. Redirect user to Stripe checkoutUrl to complete payment.',
     data: {
       order,
-      razorpayOrder: {
-        id: razorpayOrder.id,
-        amount: razorpayOrder.amount,
-        currency: razorpayOrder.currency,
-        receipt: razorpayOrder.receipt,
-      },
-      keyId: process.env.RAZORPAY_KEY_ID,
+      paymentFlow: 'checkout_session',
+      sessionId: session.id,
+      checkoutUrl: session.url,
+      publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '',
     },
   });
 });
 
 /**
  * POST /api/orders/verify-payment
- * Verifies Razorpay HMAC-SHA256 signature, marks order paid, atomically deducts stock,
- * and triggers low-stock check + confirmation email.
+ * Verifies payment directly with Stripe API (by sessionId or paymentIntentId),
+ * marks order paid, atomically deducts stock, and triggers low-stock alerts + email.
  */
 const verifyPayment = asyncHandler(async (req, res) => {
-  const razorpayOrderId = assertPlainString(req.body.razorpay_order_id, 'razorpay_order_id');
-  const razorpayPaymentId = assertPlainString(req.body.razorpay_payment_id, 'razorpay_payment_id');
-  const razorpaySignature = assertPlainString(req.body.razorpay_signature, 'razorpay_signature');
+  const sessionId =
+    typeof req.body.sessionId === 'string' ? req.body.sessionId.trim() : '';
+  const paymentIntentId =
+    typeof req.body.paymentIntentId === 'string' ? req.body.paymentIntentId.trim() : '';
 
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
-  if (!keySecret) {
-    throw new AppError('Razorpay secret is not configured on the server.', 503);
+  if (!sessionId && !paymentIntentId) {
+    throw new AppError('Provide either Stripe "sessionId" or "paymentIntentId".', 400);
   }
 
-  const order = await Order.findOne({ 'payment.razorpayOrderId': razorpayOrderId });
-  if (!order) {
-    throw new AppError('Order matching this Razorpay order ID was not found.', 404);
+  const stripe = getStripeInstance();
+  let order = null;
+  let resolvedIntentId = paymentIntentId;
+  let resolvedSessionId = sessionId;
+  let stripePaymentStatus = '';
+
+  if (sessionId) {
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    order = await Order.findOne({ 'payment.stripeCheckoutSessionId': session.id });
+    if (!order && session.metadata?.orderId) {
+      order = await Order.findById(session.metadata.orderId);
+    }
+
+    if (!order) {
+      throw new AppError('Order matching this Stripe checkout session was not found.', 404);
+    }
+
+    if (order.user.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      throw new AppError('You are not authorized to verify payment for this order.', 403);
+    }
+
+    if (session.payment_status !== 'paid') {
+      throw new AppError(
+        `Stripe payment is not completed yet (status: ${session.payment_status}).`,
+        400
+      );
+    }
+
+    const expectedMinor = Math.round(order.pricing.totalAmount * 100);
+    if (typeof session.amount_total === 'number' && Math.abs(session.amount_total - expectedMinor) > 5) {
+      throw new AppError('Stripe paid amount does not match order total.', 400);
+    }
+
+    resolvedIntentId =
+      typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id || '';
+    stripePaymentStatus = session.payment_status;
+  } else {
+    const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    order = await Order.findOne({ 'payment.stripePaymentIntentId': intent.id });
+    if (!order && intent.metadata?.orderId) {
+      order = await Order.findById(intent.metadata.orderId);
+    }
+
+    if (!order) {
+      throw new AppError('Order matching this Stripe PaymentIntent was not found.', 404);
+    }
+
+    if (order.user.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      throw new AppError('You are not authorized to verify payment for this order.', 403);
+    }
+
+    if (intent.status !== 'succeeded') {
+      throw new AppError(
+        `Stripe PaymentIntent has not succeeded (status: ${intent.status}).`,
+        400
+      );
+    }
+
+    const expectedMinor = Math.round(order.pricing.totalAmount * 100);
+    if (typeof intent.amount_received === 'number' && Math.abs(intent.amount_received - expectedMinor) > 5) {
+      throw new AppError('Stripe received amount does not match order total.', 400);
+    }
+
+    stripePaymentStatus = intent.status;
   }
 
-  if (order.user.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
-    throw new AppError('You are not authorized to verify payment for this order.', 403);
-  }
-
-  // Idempotent return if already verified
-  if (order.payment.status === 'paid' && order.stockDeducted) {
+  const alreadyPaid = order.payment.status === 'paid' && order.stockDeducted;
+  if (alreadyPaid) {
     return res.status(200).json({
       success: true,
       message: 'Payment already verified and order confirmed.',
@@ -312,60 +530,97 @@ const verifyPayment = asyncHandler(async (req, res) => {
     });
   }
 
-  // Verify Razorpay signature using timing-safe comparison
-  const expectedSignature = crypto
-    .createHmac('sha256', keySecret)
-    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-    .digest('hex');
-
-  const sigBuf = Buffer.from(razorpaySignature, 'utf8');
-  const expectedBuf = Buffer.from(expectedSignature, 'utf8');
-
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    order.payment.status = 'failed';
-    await order.save();
-    throw new AppError('Razorpay payment signature verification failed.', 400);
-  }
-
-  // Deduct inventory atomically before marking order paid
-  await deductStockForOrder(order.items);
-
-  order.payment.status = 'paid';
-  order.payment.razorpayPaymentId = razorpayPaymentId;
-  order.payment.razorpaySignature = razorpaySignature;
-  order.payment.paidAt = new Date();
-  order.stockDeducted = true;
-  order.status = 'Order Received';
-  order.statusHistory.push({
-    status: 'Order Received',
-    updatedAt: new Date(),
-    updatedBy: req.user._id,
-    note: 'Payment verified via Razorpay',
-  });
-
-  await order.save();
-
-  emitOrderCreated(order);
-
-  // Run low-stock alert check & customer confirmation email asynchronously
-  checkAndNotifyLowStock().catch((err) => {
-    console.error('[Post-Order Low-Stock Check Error]', err.message);
-  });
-
-  sendOrderConfirmationEmail({
-    to: req.user.email,
-    name: req.user.name,
+  await finalizePaidOrder({
     order,
-  }).catch((err) => {
-    console.error('[Order Confirmation Email Error]', err.message);
+    paymentIntentId: resolvedIntentId,
+    checkoutSessionId: resolvedSessionId,
+    paymentStatus: stripePaymentStatus,
+    actorId: req.user._id,
   });
 
   return res.status(200).json({
     success: true,
-    message: 'Payment verified and order confirmed!',
+    message: 'Stripe payment verified and order confirmed!',
     data: { order },
   });
 });
+
+/**
+ * POST /api/orders/webhook
+ * Stripe webhook handler (raw body required). Keeps order state synced asynchronously.
+ */
+const stripeWebhookHandler = async (req, res) => {
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!webhookSecret) {
+    return res.status(503).json({
+      success: false,
+      message: 'STRIPE_WEBHOOK_SECRET is not configured.',
+    });
+  }
+
+  const signature = req.headers['stripe-signature'];
+  if (!signature) {
+    return res.status(400).json({ success: false, message: 'Missing stripe-signature header.' });
+  }
+
+  let event;
+  try {
+    const stripe = getStripeInstance();
+    event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
+  } catch (err) {
+    return res.status(400).json({
+      success: false,
+      message: `Webhook signature verification failed: ${err.message}`,
+    });
+  }
+
+  try {
+    if (event.type === 'checkout.session.completed') {
+      const session = event.data.object;
+      if (session.payment_status === 'paid') {
+        const order =
+          (await Order.findOne({ 'payment.stripeCheckoutSessionId': session.id })) ||
+          (session.metadata?.orderId ? await Order.findById(session.metadata.orderId) : null);
+
+        if (order) {
+          await finalizePaidOrder({
+            order,
+            checkoutSessionId: session.id,
+            paymentIntentId:
+              typeof session.payment_intent === 'string' ? session.payment_intent : '',
+            paymentStatus: session.payment_status,
+          });
+        }
+      }
+    } else if (event.type === 'payment_intent.succeeded') {
+      const intent = event.data.object;
+      const order =
+        (await Order.findOne({ 'payment.stripePaymentIntentId': intent.id })) ||
+        (intent.metadata?.orderId ? await Order.findById(intent.metadata.orderId) : null);
+
+      if (order) {
+        await finalizePaidOrder({
+          order,
+          paymentIntentId: intent.id,
+          paymentStatus: intent.status,
+        });
+      }
+    } else if (event.type === 'payment_intent.payment_failed') {
+      const intent = event.data.object;
+      const order = await Order.findOne({ 'payment.stripePaymentIntentId': intent.id });
+      if (order && order.payment.status === 'pending') {
+        order.payment.status = 'failed';
+        order.payment.stripePaymentStatus = intent.status;
+        await order.save();
+      }
+    }
+
+    return res.status(200).json({ received: true });
+  } catch (error) {
+    console.error('[Stripe Webhook Processing Error]', error.message);
+    return res.status(500).json({ success: false, message: 'Webhook handler error.' });
+  }
+};
 
 /**
  * GET /api/orders/my-orders (User)
@@ -554,6 +809,7 @@ module.exports = {
   previewOrderSummary,
   createOrder,
   verifyPayment,
+  stripeWebhookHandler,
   getMyOrders,
   getOrderById,
   streamOrderStatus,

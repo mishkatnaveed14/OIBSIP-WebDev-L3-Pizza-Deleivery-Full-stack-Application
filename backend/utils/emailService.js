@@ -105,13 +105,15 @@ const sendPasswordResetEmail = async ({ to, name, resetUrl }) => {
 const sendOrderConfirmationEmail = async ({ to, name, order }) => {
   const safeName = escapeHtml(name);
   const safeOrderNo = escapeHtml(order.orderNumber);
+   const currencyCode = escapeHtml((order.payment?.currency || process.env.STRIPE_CURRENCY || 'inr').toUpperCase());
+
   const rows = order.items
     .map(
       (item) =>
         `<tr>
           <td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${escapeHtml(item.name)} (${escapeHtml(item.size)})</td>
           <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: center;">${Number(item.quantity)}</td>
-          <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: right;">INR ${Number(item.subtotal).toFixed(2)}</td>
+          <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: right;">${currencyCode} ${Number(item.subtotal).toFixed(2)}</td>
         </tr>`
     )
     .join('');
@@ -119,7 +121,7 @@ const sendOrderConfirmationEmail = async ({ to, name, order }) => {
   return sendEmail({
     to,
     subject: `Order Confirmed: ${order.orderNumber}`,
-    text: `Hi ${name}, your order ${order.orderNumber} is confirmed! Total: INR ${order.pricing.totalAmount.toFixed(2)}. Status: ${order.status}.`,
+    text: `Hi ${name}, your order ${order.orderNumber} is confirmed! Total: ${currencyCode} ${order.pricing.totalAmount.toFixed(2)}. Status: ${order.status}.`,
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1f2937;">
         <h2 style="color: #16a34a;">Order Confirmed!</h2>
@@ -134,7 +136,7 @@ const sendOrderConfirmationEmail = async ({ to, name, order }) => {
           </thead>
           <tbody>${rows}</tbody>
         </table>
-        <p style="font-size: 16px; font-weight: bold;">Total Paid: INR ${Number(order.pricing.totalAmount).toFixed(2)}</p>
+        <p style="font-size: 16px; font-weight: bold;">Total Paid: ${currencyCode} ${Number(order.pricing.totalAmount).toFixed(2)}</p>
         <p>Current Status: <strong>${escapeHtml(order.status)}</strong></p>
       </div>
     `,

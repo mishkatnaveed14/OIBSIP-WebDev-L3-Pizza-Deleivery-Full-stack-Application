@@ -145,7 +145,7 @@ const orderSchema = new mongoose.Schema(
     payment: {
       method: {
         type: String,
-        default: 'razorpay',
+        default: 'stripe',
       },
       status: {
         type: String,
@@ -153,18 +153,23 @@ const orderSchema = new mongoose.Schema(
         default: 'pending',
         index: true,
       },
-      razorpayOrderId: {
+      currency: {
+        type: String,
+        default: 'inr',
+        lowercase: true,
+      },
+      stripeCheckoutSessionId: {
         type: String,
         index: true,
         default: '',
       },
-      razorpayPaymentId: {
+      stripePaymentIntentId: {
         type: String,
+        index: true,
         default: '',
       },
-      razorpaySignature: {
+      stripePaymentStatus: {
         type: String,
-        select: false,
         default: '',
       },
       paidAt: {

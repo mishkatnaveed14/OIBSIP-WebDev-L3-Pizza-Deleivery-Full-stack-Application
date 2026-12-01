@@ -44,6 +44,14 @@ app.use(
 );
 
 // Body parsers with payload limits
+// Stripe Webhook requires the raw request buffer for signature verification
+const { stripeWebhookHandler } = require('./controllers/orderController');
+
+app.post(
+  '/api/orders/webhook',
+  express.raw({ type: 'application/json' }),
+  stripeWebhookHandler
+);
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
