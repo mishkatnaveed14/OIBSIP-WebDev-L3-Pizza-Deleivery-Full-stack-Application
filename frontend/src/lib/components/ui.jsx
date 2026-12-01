@@ -1,59 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
-
-/** Theme Hook - manages light/dark mode with localStorage persistence */
-export function useDesignSystemTheme() {
-  const [isDark, setIsDark] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('design-system-theme') === 'dark'
-    }
-    return false
-  })
-
-  const toggleTheme = () => {
-    const newTheme = isDark ? 'light' : 'dark'
-    setIsDark(prev => {
-      localStorage.setItem('design-system-theme', newTheme)
-      return !prev
-    })
-  }
-
-  // Apply theme class to html element
-  useEffect(() => {
-    const html = document.documentElement
-    if (isDark) {
-      html.classList.add('dark')
-    } else {
-      html.classList.remove('dark')
-    }
-  }, [isDark])
-
-  return {
-    isDark,
-    toggleTheme,
-    colorScheme: isDark
-      ? {
-          '--bg-primary': 'var(--charcoal)',
-          '--bg-secondary': 'var(--charcoal)',
-          '--text-primary': 'var(--cream)',
-          '--text-secondary': 'var(--cream)',
-          '--accent': 'var(--cheese)',
-          '--success': 'var(--basil)',
-          '--shadow': '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)',
-          '--glow': '0 0 0 3px rgba(0, 0, 0, 0.1)',
-        }
-      : {
-          '--bg-primary': 'var(--cream)',
-          '--bg-secondary': 'var(--cream)',
-          '--text-primary': 'var(--charcoal)',
-          '--text-secondary': 'var(--charcoal)',
-          '--accent': 'var(--tomato)',
-          '--success': 'var(--basil)',
-          '--shadow': '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)',
-          '--glow': '0 0 0 3px rgba(0, 0, 0, 0.1)',
-        }
-  }
-}
 
 /** Base Button Component with variants */
 export function Button({ children, variant = 'primary', size = 'medium', disabled = false, loading = false, onClick, ...props }) {
@@ -95,6 +41,11 @@ export function Button({ children, variant = 'primary', size = 'medium', disable
 
 /** Input Component with Floating Label */
 export function Input({ modelValue, onChange, label, placeholder, type = 'text', size = 'medium', error, disabled = false, ...props }) {
+  const sizeClasses = {
+    small: 'px-3 py-1.5 text-xs',
+    medium: 'px-3 py-2 text-sm',
+    large: 'px-4 py-3 text-base',
+  }
   const inputClasses = [
     'block w-full',
     'rounded-lg',
@@ -104,11 +55,11 @@ export function Input({ modelValue, onChange, label, placeholder, type = 'text',
     'focus:ring-2',
     'focus:ring-tomato-500/20',
     'focus:outline-none',
-    'text-sm',
     'leading-tight',
     'bg-white',
     'text-charcoal-900',
     'placeholder:text-charcoal-400',
+    sizeClasses[size] ?? sizeClasses.medium,
     error ? 'border-charcoal-500 focus:border-charcoal-500' : '',
     disabled ? 'opacity-50 cursor-not-allowed' : '',
   ].filter(Boolean).join(' ')
@@ -235,11 +186,11 @@ export function Modal({ isOpen, onClose, children, title, ...props }) {
 
   return (
     <motion.div
-      className={`${overlayClass} ${isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+      className={`${overlayClass} ${isOpen ? 'z-50 opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.95 }}
-      className="z-50"
+
       {...props}
     >
       <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 relative">
@@ -269,7 +220,6 @@ export function Drawer({ isOpen, onClose, children, className = '' }) {
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.95 }}
-      className="z-50"
     >
       <div className={`bg-white rounded-xl shadow-xl max-w-3xl w-full p-6 relative ${className}`}>
         <button
@@ -295,13 +245,15 @@ export function Toast({ message, variant = 'success', isOpen = true, onClose }) 
     default: 'bg-charcoal-500 text-white',
   }
 
+  if (!isOpen) return null
+
   return (
     <motion.div
       className={`fixed bottom-4 right-4 z-50 flex items-center p-3 rounded-lg shadow-md ${variantClasses[variant]}`}
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 20 }}
-      className="z-50"
+      
     >
       {message}
       <button
@@ -315,14 +267,13 @@ export function Toast({ message, variant = 'success', isOpen = true, onClose }) 
 }
 
 /** Skeleton Component */
-export function Skeleton({ width = '100%', height = '1rem', className = '' }) {
+export function Skeleton({ width = '100%', height = '1rem' }) {
   return (
     <motion.div
-      className={`bg-gray-300 rounded-lg h-${height} w-${width} ${className}`}
+      className={`bg-gray-300 rounded-lg h-${height} w-${width} animate-pulse`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.5 }}
-      className="h-full"
     />
   )
 }
