@@ -6,12 +6,9 @@ import {
   Flame,
   Instagram,
   Mail,
-  Moon,
   Phone,
-  Sun,
   Youtube
 } from "lucide-react";
-import { useThemeStore } from "../../store/useThemeStore";
 const socialLinks = [
   {
     label: "Instagram",
@@ -30,8 +27,6 @@ const socialLinks = [
   }
 ];
 function Footer() {
-  const theme = useThemeStore((s) => s.theme);
-  const toggleTheme = useThemeStore((s) => s.toggleTheme);
   const reduceMotion = useReducedMotion();
   const reducedMotion = reduceMotion ?? false;
   return <motion.footer
@@ -165,19 +160,6 @@ function Footer() {
 
       <div className="mx-auto flex max-w-7xl flex-col gap-4 border-t border-white/10 px-4 py-5 text-xs text-stone-400 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
         <p>© {(/* @__PURE__ */ new Date()).getFullYear()} Forno Vivo. All rights reserved.</p>
-        <button
-    type="button"
-    onClick={toggleTheme}
-    className="inline-flex min-h-10 w-fit items-center gap-2 rounded-full border border-white/15 px-3.5 text-xs font-semibold text-stone-200 transition-colors hover:border-white/30 hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cheese-400"
-  >
-          {theme === "light" ? <>
-              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Dark mode</span>
-            </> : <>
-              <Sun className="h-3.5 w-3.5 text-cheese-400" aria-hidden="true" />
-              <span>Light mode</span>
-            </>}
-        </button>
       </div>
     </motion.footer>;
 }

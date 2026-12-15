@@ -115,6 +115,28 @@ const deductStockForOrder = async (orderItems) => {
   }
 };
 
+const restoreStockForOrder = async (orderItems, session) => {
+  const requiredMap = aggregateRequiredIngredients(orderItems);
+  const restoredItems = [];
+
+  for (const [itemId, qty] of requiredMap.entries()) {
+    const options = { new: true };
+    if (session) options.session = session;
+    const updated = await InventoryItem.findOneAndUpdate(
+      { _id: itemId },
+      { $inc: { stock: qty } },
+      options
+    );
+
+    if (!updated) {
+      throw new AppError(`Cannot restore stock: inventory item ${itemId} was not found.`, 409);
+    }
+    restoredItems.push(updated);
+  }
+
+  return restoredItems;
+};
+
 /**
  * Resets or updates lowStockAlertSent when an item's stock is modified manually.
  * @param {import('mongoose').Document} item
@@ -201,6 +223,7 @@ module.exports = {
   aggregateRequiredIngredients,
   validateStockAvailability,
   deductStockForOrder,
+  restoreStockForOrder,
   syncLowStockAlertFlag,
   checkAndNotifyLowStock,
 };

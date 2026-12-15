@@ -17,7 +17,7 @@ function MobileBottomNav() {
     className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
   >
           <Flame className="h-5 w-5" aria-hidden="true" />
-          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Story</span>
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Home</span>
         </Link>
 
         <Link
@@ -33,7 +33,7 @@ function MobileBottomNav() {
     className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/builder") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
   >
           <Compass className="h-5 w-5" aria-hidden="true" />
-          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">3D Studio</span>
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Build</span>
         </Link>
 
         <Link

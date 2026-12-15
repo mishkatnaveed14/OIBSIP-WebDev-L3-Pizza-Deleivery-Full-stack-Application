@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Flame, Menu, ShoppingBag, X } from "lucide-react";
+import { Flame, Menu, Moon, ShoppingBag, Sun, X } from "lucide-react";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useCartStore } from "../../store/useCartStore";
+import { useThemeStore } from "../../store/useThemeStore";
 function Navbar() {
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const reduceMotion = useReducedMotion();
   const user = useAuthStore((s) => s.user);
+  const theme = useThemeStore((s) => s.theme);
+  const toggleTheme = useThemeStore((s) => s.toggleTheme);
   const items = useCartStore((s) => s.items);
   const setDrawerOpen = useCartStore((s) => s.setDrawerOpen);
   const setCartButtonRect = useCartStore((s) => s.setCartButtonRect);
@@ -52,20 +55,16 @@ function Navbar() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [mobileMenuOpen]);
   const navLinks = [
-    { to: "/", label: "Story" },
+    { to: "/", label: "Home" },
     { to: "/menu", label: "Menu" },
-    { to: "/builder", label: "3D Builder" },
-    { to: "/orders", label: "Orders" },
-    {
-      to: user ? user.role === "admin" ? "/admin" : "/orders" : "/login",
-      label: user ? user.role === "admin" ? "Kitchen Admin" : user.name.split(" ")[0] : "Sign In"
-    }
+    { to: "/builder", label: "Build your pizza" },
+    { to: "/orders", label: "Track order" }
   ];
   const isActive = (path) => {
     if (path === "/") return location.pathname === "/";
     return location.pathname.startsWith(path);
   };
-  const linkIsActive = (path, index) => isActive(path) && !(index === 4 && location.pathname === "/orders" && user?.role !== "admin");
+  const linkIsActive = (path) => isActive(path);
   return <header className="sticky top-0 z-30 border-b border-stone-200/80 bg-[#FAF8F5]/95 backdrop-blur-xl dark:border-stone-800/80 dark:bg-[#11100F]/95">
       <div className="mx-auto flex h-[4.25rem] max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
         <Link
@@ -82,10 +81,10 @@ function Navbar() {
     aria-label="Primary navigation"
     className="hidden items-center gap-1 rounded-full border border-stone-200/80 bg-white/70 p-1 text-sm font-medium text-stone-600 shadow-sm dark:border-stone-800 dark:bg-stone-900/70 dark:text-stone-300 md:flex"
   >
-          {navLinks.map((link, index) => {
-    const active = linkIsActive(link.to, index);
+          {navLinks.map((link) => {
+    const active = linkIsActive(link.to);
     return <Link
-      key={`${link.to}-${index}`}
+      key={link.to}
       to={link.to}
       aria-current={active ? "page" : void 0}
       className={`max-w-[140px] truncate rounded-full px-3.5 py-2 transition-colors duration-150 ${active ? "bg-tomato-50 font-semibold text-tomato-700 dark:bg-tomato-950/50 dark:text-tomato-300" : "hover:bg-stone-100 hover:text-stone-950 dark:hover:bg-stone-800 dark:hover:text-white"}`}
@@ -96,6 +95,36 @@ function Navbar() {
         </nav>
 
         <div className="flex shrink-0 items-center gap-2">
+          {user ? (
+            <Link
+              to={user.role === "admin" ? "/admin" : "/orders"}
+              className="hidden min-h-9 items-center rounded-full border border-stone-300 px-3 text-xs font-bold text-stone-700 transition-colors hover:border-tomato-300 hover:bg-tomato-50 hover:text-tomato-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tomato-600 sm:inline-flex dark:border-stone-700 dark:text-stone-200 dark:hover:border-tomato-700 dark:hover:bg-tomato-950/40"
+            >
+              {user.role === "admin" ? "Admin" : "My orders"}
+            </Link>
+          ) : (
+            <Link
+              to="/login"
+              className="hidden min-h-9 items-center rounded-full border border-tomato-600 px-3 text-xs font-bold text-tomato-700 transition-colors hover:bg-tomato-600 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tomato-600 sm:inline-flex dark:text-tomato-300"
+            >
+              Sign in
+            </Link>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            title={theme === "light" ? "Dark mode" : "Light mode"}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-700 transition-colors hover:border-tomato-300 hover:text-tomato-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tomato-600 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200"
+          >
+            {theme === "light" ? (
+              <Moon className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Sun className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
           <button
     ref={bagButtonRef}
     type="button"
@@ -180,10 +209,10 @@ function Navbar() {
                   Explore
                 </p>
                 <nav aria-label="Mobile primary navigation" className="flex flex-col gap-1">
-                  {navLinks.slice(0, 4).map((link, index) => {
-    const active = linkIsActive(link.to, index);
+                  {navLinks.map((link) => {
+    const active = linkIsActive(link.to);
     return <Link
-      key={`${link.to}-${index}`}
+      key={link.to}
       to={link.to}
       aria-current={active ? "page" : void 0}
       onClick={() => setMobileMenuOpen(false)}

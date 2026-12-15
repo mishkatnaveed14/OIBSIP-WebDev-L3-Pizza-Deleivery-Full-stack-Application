@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, MapPin } from "lucide-react";
+import { ArrowRight, MapPin, XCircle } from "lucide-react";
 import { Layout } from "../components/layout/Layout";
 import { SAMPLE_DEMO_ORDER } from "../data/previewCatalog";
 import { ordersApi, parseApiError } from "../lib/api";
@@ -11,6 +11,9 @@ function OrdersPage() {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [cancelError, setCancelError] = useState("");
+  const [cancelNotice, setCancelNotice] = useState("");
+  const [cancelingId, setCancelingId] = useState("");
   useEffect(() => {
     if (!token) return;
     setLoading(true);
@@ -22,6 +25,32 @@ function OrdersPage() {
       setError(parsed.message);
     }).finally(() => setLoading(false));
   }, [token]);
+  const handleCancelOrder = async (order) => {
+    const checkingRefund = order.cancellation?.status === "processing";
+    if (
+      !checkingRefund &&
+      !window.confirm(
+        `Cancel order #${order.orderNumber}? A full refund will be requested from Stripe.`
+      )
+    ) {
+      return;
+    }
+
+    setCancelingId(order._id);
+    setCancelError("");
+    setCancelNotice("");
+    try {
+      const response = await ordersApi.cancel(order._id);
+      setOrders((current) =>
+        current.map((item) => item._id === order._id ? response.data.order : item)
+      );
+      setCancelNotice(response.message);
+    } catch (requestError) {
+      setCancelError(parseApiError(requestError).message);
+    } finally {
+      setCancelingId("");
+    }
+  };
   return <Layout>
       <section className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
@@ -68,6 +97,12 @@ function OrdersPage() {
         </div>
 
         {token && <>
+            {cancelNotice && <div role="status" className="mb-4 rounded-xl border border-basil-600/30 bg-basil-500/10 p-3 text-sm text-basil-700 dark:text-basil-400">
+                {cancelNotice}
+              </div>}
+            {cancelError && <div role="alert" className="mb-4 rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-3 text-sm text-red-700 dark:text-red-300">
+                {cancelError}
+              </div>}
             {loading ? <div className="space-y-4">
                 {[1, 2].map((n) => <div
     key={n}
@@ -76,7 +111,7 @@ function OrdersPage() {
               </div> : error ? <div className="rounded-2xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-5 text-sm text-red-700 dark:text-red-300">
                 {error}
               </div> : orders.length === 0 ? <div className="rounded-3xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191715] p-10 text-center">
-                <h3 className="font-display text-lg font-bold">No paid orders yet</h3>
+                <h3 className="font-display text-lg font-bold">No orders yet</h3>
                 <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
                   Place your first wood-fired order to track it live from our brick oven.
                 </p>
@@ -111,10 +146,31 @@ function OrdersPage() {
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-4">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
                       <span className="font-mono text-lg font-bold tabular-nums">
                         {formatINR(order.pricing.totalAmount)}
                       </span>
+                      {order.cancellation?.status === "processing" && (
+                        <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                          Refund processing
+                        </span>
+                      )}
+                      {order.payment?.status === "paid" &&
+                        ["Order Received", "In Kitchen"].includes(order.status) && (
+                          <button
+                            type="button"
+                            onClick={() => handleCancelOrder(order)}
+                            disabled={cancelingId === order._id}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 px-3 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                          >
+                            <XCircle className="h-4 w-4" aria-hidden="true" />
+                            {cancelingId === order._id
+                              ? "Checking..."
+                              : order.cancellation?.status === "processing"
+                                ? "Check refund"
+                                : "Cancel order"}
+                          </button>
+                        )}
                       <Link
     to={`/orders/${order._id}`}
     className="inline-flex items-center gap-1.5 rounded-xl bg-tomato-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-tomato-700 whitespace-nowrap"

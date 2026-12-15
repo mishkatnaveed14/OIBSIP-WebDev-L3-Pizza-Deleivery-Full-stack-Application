@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, RefreshCw } from "lucide-react";
 import { Layout } from "../components/layout/Layout";
-import { Pizza3DViewport } from "../components/three/Pizza3DViewport";
+import { PizzaPhotoPreview } from "../components/builder/PizzaPhotoPreview";
 import { PREVIEW_BUILDER_OPTIONS } from "../data/previewCatalog";
-import { API_BASE_URL, parseApiError, pizzasApi } from "../lib/api";
+import { parseApiError, pizzasApi } from "../lib/api";
 import { formatINR } from "../lib/format";
 import { SIZE_MULTIPLIER, useCartStore } from "../store/useCartStore";
 function BuilderPage() {
@@ -88,15 +88,18 @@ function BuilderPage() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
           <div>
             <p className="text-xs font-mono uppercase tracking-[0.16em] text-tomato-600 dark:text-tomato-500">
-              Interactive Three.js Studio
+              Made to order
             </p>
             <h1 className="mt-1 font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-stone-950 dark:text-stone-50">
-              3D Custom Pizza Builder
+              Build Your Own Pizza
             </h1>
+            <p className="mt-2 max-w-xl text-sm text-stone-600 dark:text-stone-400">
+              Choose your crust, sauce, cheese, and toppings. We will make it fresh in our wood-fired oven.
+            </p>
           </div>
 
           {usingPreview && <div className="flex items-center gap-3 rounded-xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-200">
-              <span>Preview builder ingredients ({API_BASE_URL} offline)</span>
+              <span>Live ingredient stock is unavailable. Showing sample options.</span>
               <button
     type="button"
     onClick={loadBuilderOptions}
@@ -109,11 +112,8 @@ function BuilderPage() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          {
-    /* Left 7 cols: Live 3D Pizza Viewport */
-  }
-          <div className="lg:col-span-7 h-[420px] sm:h-[540px] lg:h-[620px]">
-            <Pizza3DViewport
+          <div className="lg:col-span-7 h-[460px] sm:h-[540px] lg:h-[620px]">
+            <PizzaPhotoPreview
     size={size}
     baseName={selectedBase?.name || "Classic Hand-Tossed"}
     sauceName={selectedSauce?.name || "San Marzano Marinara"}

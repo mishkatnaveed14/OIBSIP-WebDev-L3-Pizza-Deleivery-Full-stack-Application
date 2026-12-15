@@ -33,6 +33,8 @@ const emitOrderStatusUpdated = (order) => {
     userId: order.user.toString(),
     status: order.status,
     statusHistory: order.statusHistory,
+    paymentStatus: order.payment?.status,
+    cancellationStatus: order.cancellation?.status,
     updatedAt: order.updatedAt,
   };
   orderBus.emit(ORDER_EVENTS.STATUS_UPDATED, payload);
