@@ -17,6 +17,9 @@ const adminRoutes = require('./routes/adminRoutes');
 const dealRoutes = require('./routes/dealRoutes');
 
 const app = express();
+const ensureDatabaseConnection = (req, res, next) => {
+  connectDB().then(() => next()).catch(next);
+};
 
 // Trust proxy headers when deployed behind reverse proxies (rate-limit / IP detection)
 app.set('trust proxy', 1);
@@ -27,7 +30,7 @@ app.use(helmet());
 // Strict CORS configuration (explicit origin allowlist, never wildcard with credentials)
 const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173,http://localhost:3000')
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 app.use(
@@ -52,6 +55,7 @@ const { stripeWebhookHandler } = require('./controllers/orderController');
 app.post(
   '/api/orders/webhook',
   express.raw({ type: 'application/json' }),
+  ensureDatabaseConnection,
   stripeWebhookHandler
 );
 app.use(express.json({ limit: '1mb' }));
@@ -70,12 +74,12 @@ app.get('/api/health', (req, res) => {
 });
 
 // API Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/pizzas', pizzaRoutes);
-app.use('/api/inventory', inventoryRoutes);
-app.use('/api/orders', orderRoutes);
-app.use('/api/deals', dealRoutes);
-app.use('/api/admin', adminRoutes);
+app.use('/api/auth', ensureDatabaseConnection, authRoutes);
+app.use('/api/pizzas', ensureDatabaseConnection, pizzaRoutes);
+app.use('/api/inventory', ensureDatabaseConnection, inventoryRoutes);
+app.use('/api/orders', ensureDatabaseConnection, orderRoutes);
+app.use('/api/deals', ensureDatabaseConnection, dealRoutes);
+app.use('/api/admin', ensureDatabaseConnection, adminRoutes);
 
 // 404 & centralized error middleware
 app.use(notFoundHandler);
@@ -113,4 +117,7 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, server, startServer };
+module.exports = app;
+module.exports.app = app;
+module.exports.server = server;
+module.exports.startServer = startServer;

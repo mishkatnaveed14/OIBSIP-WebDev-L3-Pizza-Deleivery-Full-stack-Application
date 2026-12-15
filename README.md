@@ -87,6 +87,14 @@ npm run seed
 
 The seed script can also create the admin account when `ADMIN_EMAIL` and `ADMIN_PASSCODE` are configured. Keep those credentials private.
 
+## Deploy the backend to Vercel
+
+Create a Vercel project for the backend and set its **Root Directory** to `backend`. Add the backend settings from `backend/.env` in the Vercel project's Environment Variables; Vercel does not load your local `.env` file. At minimum, configure `MONGO_URI`, a strong `JWT_SECRET`, and `CLIENT_URL`, plus Stripe and SMTP settings for the features you enable. Set `CLIENT_URL` to the exact frontend origin (no trailing slash), or a comma-separated list of origins.
+
+In the separate frontend Vercel project, set `VITE_API_URL` to the backend deployment URL followed by `/api`, then redeploy the frontend. Verify the backend at `/api/health` after deployment.
+
+Vercel runs Express as a serverless function. The backend exports the Express app and connects to MongoDB when database-backed routes are requested. The in-process `node-cron` scheduler is intended for a long-running Node server; configure a Vercel Cron Job and a protected scheduled endpoint separately if you need automated low-stock emails on Vercel.
+
 ## Environment configuration
 
 ### `backend/.env`

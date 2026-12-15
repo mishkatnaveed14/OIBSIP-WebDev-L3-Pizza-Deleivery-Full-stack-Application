@@ -5,6 +5,14 @@ const mongoose = require('mongoose');
  * Fails fast on startup if MONGO_URI is missing or connection fails.
  */
 const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (mongoose.connection.readyState === 2) {
+    return mongoose.connection.asPromise();
+  }
+
   const mongoUri = process.env.MONGO_URI;
 
   if (!mongoUri) {
