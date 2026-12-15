@@ -107,15 +107,17 @@ function ChartLoadingState() {
 export function AdminDashboardOverview({
   orders = [],
   totalOrderCount = 0,
+  totalCustomers = null,
   pizzas = [],
   loading = false,
+  customerLoading = false,
   pizzaLoading = false,
   error = '',
   onRetry,
   searchQuery = '',
   adminName = '',
   onViewOrders,
-  onViewInventory,
+  onViewMenu,
 }) {
   const [chartRange, setChartRange] = useState(7);
   const reduceMotion = useReducedMotion();
@@ -141,7 +143,6 @@ export function AdminDashboardOverview({
       todayOrderCount: todayOrders.length,
       todayRevenue: revenueOf(todayOrders),
       pendingCount: pendingOf(orders),
-      customerCount: customersOf(orders),
       todayCustomers: customersOf(todayOrders),
       yesterdayCustomers: customersOf(yesterdayOrders),
       yesterdayOrderCount: yesterdayOrders.length,
@@ -195,6 +196,11 @@ export function AdminDashboardOverview({
     [orders],
   );
 
+  const statusChartData =
+    statusData.length > 0
+      ? statusData
+      : [{ name: 'No orders', value: 1, color: '#e7e5e4' }];
+
   const topSellingPizzas = useMemo(() => {
     const pizzaMap = new Map();
     const catalogById = new Map(pizzas.map((pizza) => [String(pizza._id), pizza]));
@@ -230,6 +236,19 @@ export function AdminDashboardOverview({
         ),
       }));
   }, [orders, pizzas]);
+
+  const menuPreview = useMemo(
+    () =>
+      pizzas.slice(0, 5).map((pizza) => ({
+        key: String(pizza._id),
+        name: pizza.name,
+        units: null,
+        pizza,
+        imageUrl: getPizzaImageUrl(pizza),
+      })),
+    [pizzas],
+  );
+  const displayedPizzas = topSellingPizzas.length > 0 ? topSellingPizzas : menuPreview;
 
   const filteredOrders = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -325,9 +344,12 @@ export function AdminDashboardOverview({
     },
     {
       label: 'Total Customers',
-      value: metrics.customerCount,
+      value: totalCustomers === null ? '—' : totalCustomers,
       icon: Users,
-      trend: getTrend(metrics.todayCustomers, metrics.yesterdayCustomers),
+      trend:
+        totalCustomers === null
+          ? undefined
+          : getTrend(metrics.todayCustomers, metrics.yesterdayCustomers),
     },
   ];
 
@@ -364,8 +386,8 @@ export function AdminDashboardOverview({
 
       <p className="text-xs leading-5 text-stone-500 dark:text-stone-400">
         Analytics use the latest {orders.length} paid orders loaded from the existing admin API
-        {totalOrderCount > orders.length ? ` (${totalOrderCount} total orders)` : ''}; customer totals
-        are unique customers in this loaded set.
+        {totalOrderCount > orders.length ? ` (${totalOrderCount} total orders)` : ''}. Customer total
+        is the full registered customer count.
       </p>
 
       {error && (
@@ -390,7 +412,7 @@ export function AdminDashboardOverview({
           <StatCard
             key={stat.label}
             {...stat}
-            loading={loading}
+            loading={loading || (stat.label === 'Total Customers' && customerLoading)}
             trendLabel="vs. yesterday"
           />
         ))}
@@ -423,18 +445,14 @@ export function AdminDashboardOverview({
           />
           {loading ? (
             <ChartLoadingState />
-          ) : orders.length === 0 ? (
-            <div className="flex h-[260px] flex-col items-center justify-center px-6 text-center">
-              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-tomato-50 text-tomato-700 dark:bg-tomato-950/40 dark:text-tomato-300">
-                <IndianRupee className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <p className="mt-3 text-sm font-bold text-stone-800 dark:text-stone-200">
-                No sales to chart yet
-              </p>
-              <p className="mt-1 text-xs text-stone-500">Sales appear here after paid orders.</p>
-            </div>
           ) : (
-            <div className="h-[270px] px-3 pb-4 pt-5 sm:px-5">
+            <div>
+              {orders.length === 0 && (
+                <p className="px-6 pt-3 text-xs text-stone-500 dark:text-stone-400">
+                  No paid orders yet. Revenue stays at zero until the first payment clears.
+                </p>
+              )}
+              <div className="h-[270px] px-3 pb-4 pt-5 sm:px-5">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={salesData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                   <defs>
@@ -481,6 +499,7 @@ export function AdminDashboardOverview({
                   />
                 </AreaChart>
               </ResponsiveContainer>
+              </div>
             </div>
           )}
         </Card>
@@ -491,22 +510,13 @@ export function AdminDashboardOverview({
             <div className="flex h-[270px] items-center justify-center" aria-label="Loading chart">
               <div className="h-40 w-40 animate-pulse rounded-full border-[24px] border-stone-100 motion-reduce:animate-none dark:border-stone-800" />
             </div>
-          ) : statusData.length === 0 ? (
-            <div className="flex h-[270px] flex-col items-center justify-center px-6 text-center">
-              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-300">
-                <ShoppingBag className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <p className="mt-3 text-sm font-bold text-stone-800 dark:text-stone-200">
-                No order statuses yet
-              </p>
-            </div>
           ) : (
             <div className="px-5 pb-5 pt-2">
               <div className="relative mx-auto h-[205px] w-full max-w-[260px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={statusData}
+                      data={statusChartData}
                       dataKey="value"
                       nameKey="name"
                       innerRadius="66%"
@@ -515,7 +525,7 @@ export function AdminDashboardOverview({
                       stroke="none"
                       isAnimationActive={!reduceMotion}
                     >
-                      {statusData.map((item) => (
+                      {statusChartData.map((item) => (
                         <Cell key={item.name} fill={item.color} />
                       ))}
                     </Pie>
@@ -533,7 +543,7 @@ export function AdminDashboardOverview({
                     {orders.length}
                   </span>
                   <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-stone-500">
-                    Orders
+                    {orders.length === 0 ? 'No data' : 'Orders'}
                   </span>
                 </div>
               </div>
@@ -596,16 +606,20 @@ export function AdminDashboardOverview({
 
         <Card padding="none" className="min-w-0">
           <PanelTitle
-            title="Top-selling pizzas"
-            subtitle="Units sold in the loaded order list"
+            title={topSellingPizzas.length > 0 ? 'Top-selling pizzas' : 'Menu products'}
+            subtitle={
+              topSellingPizzas.length > 0
+                ? 'Units sold in the loaded order list'
+                : 'Your current pizza catalog'
+            }
             action={
               <button
                 type="button"
-                onClick={onViewInventory}
-                aria-label="Open inventory"
+                onClick={onViewMenu}
+                aria-label="Open menu products"
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-stone-400 transition hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tomato-600 dark:hover:bg-stone-800 dark:hover:text-stone-100"
               >
-                <Pizza className="h-4 w-4" aria-hidden="true" />
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             }
           />
@@ -623,18 +637,18 @@ export function AdminDashboardOverview({
                   </div>
                 </div>
               ))
-            ) : topSellingPizzas.length === 0 ? (
+            ) : displayedPizzas.length === 0 ? (
               <div className="flex min-h-44 flex-col items-center justify-center text-center">
                 <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-tomato-50 text-tomato-700 dark:bg-tomato-950/40 dark:text-tomato-300">
                   <Pizza className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <p className="mt-3 text-sm font-bold text-stone-800 dark:text-stone-200">
-                  No pizza sales yet
+                  No pizzas in your menu yet
                 </p>
-                <p className="mt-1 text-xs text-stone-500">Top sellers appear after paid orders.</p>
+                <p className="mt-1 text-xs text-stone-500">Add a pizza to get started.</p>
               </div>
             ) : (
-              topSellingPizzas.map((pizza, index) => (
+              displayedPizzas.map((pizza, index) => (
                 <div
                   key={pizza.key}
                   className="flex items-center gap-3 rounded-xl p-2 transition-colors hover:bg-[#FAF8F5] dark:hover:bg-stone-900/60"
@@ -653,8 +667,18 @@ export function AdminDashboardOverview({
                       {pizza.name}
                     </p>
                     <p className="mt-0.5 inline-flex items-center gap-1 text-xs text-stone-500">
-                      <span>{pizza.units}</span>
-                      <span>units sold</span>
+                      {pizza.units === null ? (
+                        <>
+                          <span className="capitalize">{pizza.pizza?.category || 'pizza'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatINR(pizza.pizza?.prices?.medium || 0)}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>{pizza.units}</span>
+                          <span>units sold</span>
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>

@@ -1,4 +1,5 @@
 import { Navbar } from "./Navbar";
+import { ActiveDealsBanner } from "./ActiveDealsBanner";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { Footer } from "./Footer";
 import { CartDrawer } from "../cart/CartDrawer";
@@ -9,6 +10,7 @@ function Layout({ children, hideFooter = false }) {
       <div className="grain-overlay" aria-hidden="true" />
       <CustomCursor />
       <Navbar />
+      <ActiveDealsBanner />
       <main className="flex-1 pb-20 md:pb-0">{children}</main>
       {!hideFooter && <Footer />}
       <MobileBottomNav />

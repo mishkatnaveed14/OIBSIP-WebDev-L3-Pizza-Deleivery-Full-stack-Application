@@ -117,11 +117,20 @@ const sendOrderConfirmationEmail = async ({ to, name, order }) => {
         </tr>`
     )
     .join('');
+  const discount = Number(order.pricing.discount) || 0;
+  const discountText =
+    discount > 0
+      ? ` Deal ${order.dealCode ? order.dealCode : ''} saved ${currencyCode} ${discount.toFixed(2)}.`
+      : '';
+  const discountRow =
+    discount > 0
+      ? `<p>Deal ${escapeHtml(order.dealCode || '')}: -${currencyCode} ${discount.toFixed(2)}</p>`
+      : '';
 
   return sendEmail({
     to,
     subject: `Order Confirmed: ${order.orderNumber}`,
-    text: `Hi ${name}, your order ${order.orderNumber} is confirmed! Total: ${currencyCode} ${order.pricing.totalAmount.toFixed(2)}. Status: ${order.status}.`,
+    text: `Hi ${name}, your order ${order.orderNumber} is confirmed!${discountText} Total: ${currencyCode} ${order.pricing.totalAmount.toFixed(2)}. Status: ${order.status}.`,
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1f2937;">
         <h2 style="color: #16a34a;">Order Confirmed!</h2>
@@ -136,6 +145,7 @@ const sendOrderConfirmationEmail = async ({ to, name, order }) => {
           </thead>
           <tbody>${rows}</tbody>
         </table>
+        ${discountRow}
         <p style="font-size: 16px; font-weight: bold;">Total Paid: ${currencyCode} ${Number(order.pricing.totalAmount).toFixed(2)}</p>
         <p>Current Status: <strong>${escapeHtml(order.status)}</strong></p>
       </div>

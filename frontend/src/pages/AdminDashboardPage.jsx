@@ -11,7 +11,11 @@ import {
 import { Layout } from "../components/layout/Layout";
 import { AdminSidebar, ADMIN_NAVIGATION } from "../components/admin/AdminSidebar";
 import { AdminTopbar } from "../components/admin/AdminTopbar";
-import { inventoryApi, ordersApi, parseApiError, pizzasApi } from "../lib/api";
+import { AdminCategoriesPanel } from "../components/admin/AdminCategoriesPanel";
+import { AdminCustomersPanel } from "../components/admin/AdminCustomersPanel";
+import { AdminDealsPanel } from "../components/admin/AdminDealsPanel";
+import { AdminSettingsPanel } from "../components/admin/AdminSettingsPanel";
+import { adminApi, inventoryApi, ordersApi, parseApiError, pizzasApi } from "../lib/api";
 import { formatINR, formatTimestamp } from "../lib/format";
 import { useAuthStore } from "../store/useAuthStore";
 const ORDER_STATUSES = [
@@ -30,6 +34,7 @@ function AdminDashboardPage() {
   const user = useAuthStore((s) => s.user);
   const token = useAuthStore((s) => s.token);
   const logout = useAuthStore((s) => s.logout);
+  const setAuth = useAuthStore((s) => s.setAuth);
   const [tab, setTab] = useState("dashboard");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -38,10 +43,13 @@ function AdminDashboardPage() {
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState("");
   const [totalOrderCount, setTotalOrderCount] = useState(0);
+  const [totalCustomerCount, setTotalCustomerCount] = useState(null);
+  const [customersLoading, setCustomersLoading] = useState(false);
+  const [customersError, setCustomersError] = useState("");
   const [orderFilter, setOrderFilter] = useState("");
   const [orderSearch, setOrderSearch] = useState("");
   const [inventory, setInventory] = useState([]);
-  const [lowStockCount, setLowStockCount] = useState(0);
+  const [inventoryError, setInventoryError] = useState("");
   const [newIngName, setNewIngName] = useState("");
   const [newIngCat, setNewIngCat] = useState("vegetable");
   const [newIngPrice, setNewIngPrice] = useState("35");
@@ -55,12 +63,13 @@ function AdminDashboardPage() {
   const [newPizzaSmall, setNewPizzaSmall] = useState("229");
   const [newPizzaMed, setNewPizzaMed] = useState("349");
   const [newPizzaLarge, setNewPizzaLarge] = useState("499");
+  const [pizzaCategoryFilter, setPizzaCategoryFilter] = useState("all");
   const isAdmin = Boolean(token && user?.role === "admin");
   const loadOrders = async () => {
     setOrdersLoading(true);
     try {
       const res = await ordersApi.listAdmin({
-        status: orderFilter || void 0,
+        ...(tab === "orders" ? { status: orderFilter || void 0 } : {}),
         search: orderSearch.trim() || void 0
       });
       setOrders(res.data.orders);
@@ -79,10 +88,12 @@ function AdminDashboardPage() {
     try {
       const res = await inventoryApi.list();
       setInventory(res.data.items);
-      setLowStockCount(res.lowStockCount);
+      setInventoryError("");
       setError(null);
     } catch (err) {
-      setError(parseApiError(err).message);
+      const message = parseApiError(err).message;
+      setInventoryError(message);
+      setError(message);
     }
   };
   const loadPizzas = async () => {
@@ -97,12 +108,41 @@ function AdminDashboardPage() {
       setPizzasLoading(false);
     }
   };
+  const loadCustomerCount = async () => {
+    setCustomersLoading(true);
+    try {
+      const response = await adminApi.customers({ page: 1, limit: 1 });
+      setTotalCustomerCount(response.total);
+      setCustomersError("");
+    } catch (err) {
+      setTotalCustomerCount(null);
+      setCustomersError(parseApiError(err).message);
+    } finally {
+      setCustomersLoading(false);
+    }
+  };
   useEffect(() => {
     if (!isAdmin) return;
-    if (tab === "dashboard" || tab === "orders") loadOrders();
-    if (tab === "inventory") loadInventory();
-    if (tab === "dashboard" || tab === "pizzas") loadPizzas();
-  }, [isAdmin, tab, orderFilter]);
+    let orderTimer;
+    if (tab === "dashboard" || tab === "orders") {
+      orderTimer = window.setTimeout(loadOrders, 250);
+    }
+    return () => window.clearTimeout(orderTimer);
+  }, [isAdmin, tab, orderFilter, orderSearch]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (tab === "dashboard" || tab === "inventory") loadInventory();
+    if (tab === "dashboard" || tab === "pizzas" || tab === "categories") loadPizzas();
+    if (tab === "dashboard") loadCustomerCount();
+  }, [isAdmin, tab]);
+  useEffect(() => {
+    if (!isAdmin || tab !== "dashboard") return undefined;
+    const intervalId = window.setInterval(() => {
+      loadOrders();
+      loadInventory();
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [isAdmin, tab, orderSearch]);
   if (!isAdmin) {
     return <Layout>
         <section className="mx-auto max-w-lg px-4 py-20 text-center space-y-4">
@@ -205,23 +245,59 @@ function AdminDashboardPage() {
     }
   };
   const handleNavigation = (itemId) => {
-    if (['categories', 'deals', 'customers', 'settings'].includes(itemId)) return;
     setTab(itemId === 'menu' ? 'pizzas' : itemId);
     setMobileNavOpen(false);
     setNotice(null);
     setError(null);
   };
-  const navigationItems = ADMIN_NAVIGATION.map((item) => ({
-    ...item,
-    disabled: ['categories', 'deals', 'customers', 'settings'].includes(item.id),
-  }));
+  const navigationItems = ADMIN_NAVIGATION;
   const activeNavigationItem = tab === 'pizzas' ? 'menu' : tab;
   const pageTitle = {
     dashboard: 'Dashboard',
     orders: 'Orders',
     inventory: 'Inventory',
     pizzas: 'Menu',
+    categories: 'Categories',
+    deals: 'Deals',
+    customers: 'Customers',
+    settings: 'Profile settings',
   }[tab];
+  const handleOpenCategory = (category) => {
+    setPizzaCategoryFilter(category);
+    handleNavigation("pizzas");
+  };
+  const handlePasswordChanged = (updatedUser, updatedToken) => {
+    setAuth(updatedUser, updatedToken);
+    setNotice("Password updated. Your current session has been refreshed.");
+  };
+  const visiblePizzas = pizzas.filter(
+    (pizza) => pizzaCategoryFilter === "all" || pizza.category === pizzaCategoryFilter
+  );
+  const adminNotifications = [
+    ...orders
+      .filter((order) => order.status === "Order Received" && order.payment?.status === "paid")
+      .map((order) => ({
+        id: `order-${order._id}`,
+        section: "orders",
+        type: "order",
+        title: `New order ${order.orderNumber}`,
+        description: `${order.items.length} item${order.items.length === 1 ? "" : "s"} · ${formatINR(order.pricing.totalAmount)}`
+      })),
+    ...inventory
+      .filter((item) => item.isLowStock)
+      .map((item) => ({
+        id: `stock-${item._id}`,
+        section: "inventory",
+        type: "stock",
+        title: `Low stock: ${item.name}`,
+        description: `${item.stock} ${item.unit} remaining · threshold ${item.effectiveThreshold}`
+      }))
+  ];
+  const retryDashboard = () => {
+    loadOrders();
+    loadCustomerCount();
+    loadInventory();
+  };
   return <div className="min-h-screen bg-[#F2EEE8] text-stone-900 dark:bg-[#11100F] dark:text-stone-100">
       <div className="flex min-h-screen">
         <AdminSidebar
@@ -236,11 +312,12 @@ function AdminDashboardPage() {
             title={pageTitle}
             searchValue={orderSearch}
             onSearchChange={setOrderSearch}
-            unreadCount={lowStockCount}
-            onNotificationsClick={() => handleNavigation("inventory")}
+            unreadCount={adminNotifications.length}
+            notifications={adminNotifications}
+            onNotificationSelect={handleNavigation}
             adminName={user?.name || "Store Admin"}
             adminEmail={user?.email || ""}
-            onProfileClick={() => setNotice("Profile settings are not available in this admin portal yet.")}
+            onProfileClick={() => handleNavigation("settings")}
             onLogout={logout}
             onMenuClick={() => setMobileNavOpen(true)}
           />
@@ -262,17 +339,32 @@ function AdminDashboardPage() {
               <AdminDashboardOverview
                 orders={orders}
                 totalOrderCount={totalOrderCount}
+                totalCustomers={totalCustomerCount}
                 pizzas={pizzas}
                 loading={ordersLoading}
+                customerLoading={customersLoading}
                 pizzaLoading={pizzasLoading}
-                error={ordersError}
-                onRetry={loadOrders}
+                error={ordersError || customersError || inventoryError}
+                onRetry={retryDashboard}
                 searchQuery={orderSearch}
                 adminName={user?.name || ""}
                 onViewOrders={() => handleNavigation("orders")}
-                onViewInventory={() => handleNavigation("inventory")}
+                onViewMenu={() => handleNavigation("pizzas")}
               />
             </Suspense>}
+
+        {tab === "categories" && (
+          <AdminCategoriesPanel
+            pizzas={pizzas}
+            loading={pizzasLoading}
+            onOpenCategory={handleOpenCategory}
+          />
+        )}
+        {tab === "customers" && <AdminCustomersPanel />}
+        {tab === "deals" && <AdminDealsPanel />}
+        {tab === "settings" && (
+          <AdminSettingsPanel admin={user} onPasswordChanged={handlePasswordChanged} />
+        )}
 
         {
     /* ORDERS TAB */
@@ -507,6 +599,25 @@ function AdminDashboardPage() {
     /* PIZZAS TAB */
   }
         {tab === "pizzas" && <div className="space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-stone-600 dark:text-stone-400">
+            Manage the pizzas currently available on the customer menu.
+          </p>
+          <label className="flex items-center gap-2 text-xs font-semibold text-stone-600 dark:text-stone-300">
+            Category
+            <select
+              value={pizzaCategoryFilter}
+              onChange={(event) => setPizzaCategoryFilter(event.target.value)}
+              className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs dark:border-stone-700 dark:bg-[#191715]"
+            >
+              <option value="all">All categories</option>
+              <option value="classic">Classic</option>
+              <option value="specialty">Specialty</option>
+              <option value="veg">Vegetarian</option>
+              <option value="non-veg">Non-vegetarian</option>
+            </select>
+          </label>
+        </div>
             <form
     onSubmit={handleCreatePizza}
     className="grid grid-cols-1 sm:grid-cols-6 gap-3 rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191715] p-5"
@@ -571,7 +682,7 @@ function AdminDashboardPage() {
             </form>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {pizzas.map((pizza) => <div
+              {visiblePizzas.map((pizza) => <div
     key={pizza._id}
     className="rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191715] p-5 flex flex-col justify-between gap-4"
   >
@@ -598,6 +709,11 @@ function AdminDashboardPage() {
                     </button>
                   </div>
                 </div>)}
+              {!pizzasLoading && visiblePizzas.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-stone-300 p-10 text-center text-sm text-stone-500 dark:border-stone-700">
+                  No pizzas in this category yet.
+                </div>
+              )}
             </div>
           </div>}
           </main>

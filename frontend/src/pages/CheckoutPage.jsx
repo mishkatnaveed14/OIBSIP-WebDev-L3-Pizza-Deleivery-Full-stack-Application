@@ -14,6 +14,10 @@ function CheckoutPage() {
   const toOrderInputItems = useCartStore((s) => s.toOrderInputItems);
   const getEstimatedPricing = useCartStore((s) => s.getEstimatedPricing);
   const [pricing, setPricing] = useState(getEstimatedPricing());
+  const [dealCode, setDealCode] = useState("");
+  const [appliedDeal, setAppliedDeal] = useState(null);
+  const [dealError, setDealError] = useState("");
+  const [applyingDeal, setApplyingDeal] = useState(false);
   const [previewError, setPreviewError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
@@ -27,21 +31,61 @@ function CheckoutPage() {
     setPricing(getEstimatedPricing());
     if (!token || items.length === 0) return;
     let active = true;
-    ordersApi.preview(toOrderInputItems()).then((res) => {
+    ordersApi.preview(toOrderInputItems(), appliedDeal?.code).then((res) => {
       if (!active) return;
       setPricing(res.pricing);
       setPreviewError(null);
     }).catch((err) => {
       if (!active) return;
       const parsed = parseApiError(err);
-      if (!parsed.isNetworkError) {
-        setPreviewError(parsed.errors?.join(", ") || parsed.message);
+      setPreviewError(parsed.errors?.join(", ") || parsed.message);
+      if (appliedDeal) {
+        setAppliedDeal(null);
+        setDealCode("");
+        setDealError("This deal is no longer available. Your order total was refreshed.");
       }
     });
     return () => {
       active = false;
     };
-  }, [items, token]);
+  }, [items, token, appliedDeal?.code]);
+  const handleApplyDeal = async () => {
+    const code = dealCode.trim().toUpperCase();
+    if (!token) {
+      setDealError("Sign in before applying a deal code.");
+      return;
+    }
+    if (!code) {
+      setDealError("Enter a deal code first.");
+      return;
+    }
+
+    setApplyingDeal(true);
+    setDealError("");
+    try {
+      const response = await ordersApi.preview(toOrderInputItems(), code);
+      if (!response.deal) {
+        setDealError("That deal code could not be applied.");
+        return;
+      }
+      setPricing(response.pricing);
+      setAppliedDeal(response.deal);
+      setDealCode(response.deal.code);
+      setPreviewError(null);
+    } catch (err) {
+      const parsed = parseApiError(err);
+      setDealError(parsed.errors?.join(", ") || parsed.message);
+    } finally {
+      setApplyingDeal(false);
+    }
+  };
+  const handleRemoveDeal = () => {
+    setAppliedDeal(null);
+    setDealCode("");
+    setDealError("");
+    setPreviewError(null);
+    setPricing(getEstimatedPricing());
+  };
   const handleCheckoutSubmit = async (e) => {
     e.preventDefault();
     if (!token) {
@@ -54,6 +98,7 @@ function CheckoutPage() {
       const origin = window.location.origin;
       const res = await ordersApi.create({
         items: toOrderInputItems(),
+        ...(appliedDeal ? { dealCode: appliedDeal.code } : {}),
         deliveryAddress: {
           street: street.trim(),
           city: city.trim(),
@@ -146,6 +191,63 @@ function CheckoutPage() {
             <h2 className="font-display text-xl font-bold text-stone-900 dark:text-stone-100">
               Delivery Address
             </h2>
+
+            <div className="rounded-2xl border border-orange-200 bg-[#FFF8F3] p-4 dark:border-orange-950 dark:bg-[#24150F]">
+              <label
+                htmlFor="checkout-deal-code"
+                className="block text-xs font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-300"
+              >
+                Promotion code
+              </label>
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="checkout-deal-code"
+                  type="text"
+                  value={dealCode}
+                  onChange={(event) => {
+                    setDealCode(event.target.value.toUpperCase());
+                    setAppliedDeal(null);
+                    setDealError("");
+                  }}
+                  maxLength={24}
+                  autoComplete="off"
+                  placeholder="e.g. PIZZA20"
+                  aria-describedby="checkout-deal-help"
+                  className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm uppercase outline-none focus:border-tomato-500 focus:ring-2 focus:ring-tomato-600/10 dark:border-stone-700 dark:bg-stone-900"
+                />
+                {appliedDeal ? (
+                  <button
+                    type="button"
+                    onClick={handleRemoveDeal}
+                    className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-stone-700 hover:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tomato-600 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                  >
+                    Remove
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleApplyDeal}
+                    disabled={applyingDeal || !dealCode.trim()}
+                    className="rounded-xl bg-tomato-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-tomato-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {applyingDeal ? "Checking..." : "Apply"}
+                  </button>
+                )}
+              </div>
+              <p id="checkout-deal-help" className="mt-2 text-xs text-stone-500 dark:text-stone-400">
+                Active offers are shown above the menu and checked against the server.
+              </p>
+              {appliedDeal && (
+                <p className="mt-2 text-xs font-semibold text-basil-700 dark:text-basil-400">
+                  {appliedDeal.title} applied — you saved {formatINR(appliedDeal.discountAmount)}.
+                </p>
+              )}
+              {dealError && (
+                <p role="alert" className="mt-2 text-xs font-medium text-red-700 dark:text-red-300">
+                  {dealError}
+                </p>
+              )}
+            </div>
 
             {previewError && <div className="rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3.5 text-sm text-red-700 dark:text-red-300">
                 {previewError}
@@ -251,7 +353,7 @@ function CheckoutPage() {
 
             <button
     type="submit"
-    disabled={submitting || !token}
+    disabled={submitting || applyingDeal || !token}
     className="flex w-full items-center justify-center gap-2 rounded-2xl bg-tomato-600 px-6 py-4 text-sm font-semibold text-white hover:bg-tomato-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
   >
               <CreditCard className="h-4 w-4" aria-hidden="true" />
@@ -295,6 +397,12 @@ function CheckoutPage() {
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums">{formatINR(pricing.subtotal)}</span>
               </div>
+              {pricing.discount > 0 && (
+                <div className="flex justify-between font-semibold text-basil-700 dark:text-basil-400">
+                  <span>Deal discount{appliedDeal ? ` (${appliedDeal.code})` : ""}</span>
+                  <span className="font-mono tabular-nums">−{formatINR(pricing.discount)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-stone-600 dark:text-stone-400">
                 <span>GST (5%)</span>
                 <span className="font-mono tabular-nums">{formatINR(pricing.tax)}</span>

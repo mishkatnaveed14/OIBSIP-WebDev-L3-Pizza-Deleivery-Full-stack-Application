@@ -370,6 +370,44 @@ const getMe = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * POST /api/auth/admin/change-password
+ */
+const changeAdminPassword = asyncHandler(async (req, res) => {
+  const currentPassword = assertPlainString(req.body.currentPassword, 'Current password', {
+    minLen: 1,
+    maxLen: 128,
+  });
+  const newPassword = assertPlainString(req.body.newPassword, 'New password', {
+    minLen: 8,
+    maxLen: 128,
+  });
+  if (currentPassword === newPassword) {
+    throw new AppError('Choose a new password different from your current password.', 400);
+  }
+
+  const admin = await User.findById(req.user._id).select('+password');
+  if (!admin || admin.role !== 'admin') {
+    throw new AppError('Admin account not found.', 404);
+  }
+  if (!(await admin.comparePassword(currentPassword))) {
+    throw new AppError('Current password is incorrect.', 401);
+  }
+
+  admin.password = newPassword;
+  await admin.save();
+  const token = signAccessToken(admin);
+
+  res.status(200).json({
+    success: true,
+    message: 'Admin password updated successfully.',
+    data: {
+      token,
+      user: admin.toSafeJSON(),
+    },
+  });
+});
+
 module.exports = {
   authLimiter,
   registerUser,
@@ -381,4 +419,5 @@ module.exports = {
   adminSetup,
   loginAdmin,
   getMe,
+  changeAdminPassword,
 };

@@ -10,8 +10,9 @@ const {
   adminSetup,
   loginAdmin,
   getMe,
+  changeAdminPassword,
 } = require('../controllers/authController');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, authorizeRoles } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
@@ -27,6 +28,7 @@ router.post('/reset-password', authLimiter, resetPassword);
 // Isolated admin authentication & one-time bootstrap routes
 router.post('/admin/setup', authLimiter, adminSetup);
 router.post('/admin/login', authLimiter, loginAdmin);
+router.post('/admin/change-password', protect, authorizeRoles('admin'), changeAdminPassword);
 
 // Authenticated profile route
 router.get('/me', protect, getMe);

@@ -88,6 +88,10 @@ const authApi = {
   me: async () => {
     const { data } = await apiClient.get("/auth/me");
     return data.data.user;
+  },
+  changeAdminPassword: async (payload) => {
+    const { data } = await apiClient.post("/auth/admin/change-password", payload);
+    return data;
   }
 };
 const pizzasApi = {
@@ -166,8 +170,11 @@ const inventoryApi = {
   }
 };
 const ordersApi = {
-  preview: async (items) => {
-    const { data } = await apiClient.post("/orders/preview", { items });
+  preview: async (items, dealCode) => {
+    const { data } = await apiClient.post("/orders/preview", {
+      items,
+      ...(dealCode ? { dealCode } : {})
+    });
     return data.data;
   },
   create: async (payload) => {
@@ -176,6 +183,10 @@ const ordersApi = {
   },
   verifyPayment: async (payload) => {
     const { data } = await apiClient.post("/orders/verify-payment", payload);
+    return data;
+  },
+  cancel: async (id) => {
+    const { data } = await apiClient.post(`/orders/${id}/cancel`);
     return data;
   },
   myOrders: async (includePending = false) => {
@@ -203,10 +214,40 @@ const ordersApi = {
     return `${API_BASE_URL}/orders/${encodeURIComponent(orderId)}/stream?token=${safeToken}`;
   }
 };
+const dealsApi = {
+  active: async () => {
+    const { data } = await apiClient.get("/deals/active");
+    return data.data.deals;
+  }
+};
+const adminApi = {
+  customers: async (params) => {
+    const { data } = await apiClient.get("/admin/customers", { params });
+    return data;
+  },
+  deals: async () => {
+    const { data } = await apiClient.get("/admin/deals");
+    return data.data.deals;
+  },
+  createDeal: async (payload) => {
+    const { data } = await apiClient.post("/admin/deals", payload);
+    return data;
+  },
+  updateDeal: async (id, payload) => {
+    const { data } = await apiClient.patch(`/admin/deals/${id}`, payload);
+    return data;
+  },
+  deleteDeal: async (id) => {
+    const { data } = await apiClient.delete(`/admin/deals/${id}`);
+    return data;
+  }
+};
 export {
   API_BASE_URL,
+  adminApi,
   apiClient,
   authApi,
+  dealsApi,
   healthApi,
   inventoryApi,
   ordersApi,

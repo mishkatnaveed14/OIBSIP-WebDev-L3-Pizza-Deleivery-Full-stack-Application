@@ -125,9 +125,16 @@ const orderSchema = new mongoose.Schema(
     },
     pricing: {
       subtotal: { type: Number, required: true, min: 0 },
+      discount: { type: Number, default: 0, min: 0 },
       tax: { type: Number, required: true, min: 0 },
       deliveryFee: { type: Number, required: true, min: 0 },
       totalAmount: { type: Number, required: true, min: 0 },
+    },
+    dealCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: '',
     },
     deliveryAddress: {
       street: { type: String, required: [true, 'Street address is required'], trim: true },
@@ -190,6 +197,34 @@ const orderSchema = new mongoose.Schema(
     stockDeducted: {
       type: Boolean,
       default: false,
+    },
+    stockRestored: {
+      type: Boolean,
+      default: false,
+    },
+    cancellation: {
+      status: {
+        type: String,
+        enum: ['none', 'processing', 'completed'],
+        default: 'none',
+      },
+      requestedAt: {
+        type: Date,
+        default: null,
+      },
+      completedAt: {
+        type: Date,
+        default: null,
+      },
+      refundId: {
+        type: String,
+        default: '',
+      },
+      attempt: {
+        type: Number,
+        min: 1,
+        default: 1,
+      },
     },
   },
   {

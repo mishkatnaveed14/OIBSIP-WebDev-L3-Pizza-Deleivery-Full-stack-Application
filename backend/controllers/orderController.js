@@ -1,6 +1,8 @@
+const mongoose = require('mongoose');
 const Pizza = require('../models/Pizza');
 const InventoryItem = require('../models/InventoryItem');
 const Order = require('../models/Order');
+const Deal = require('../models/Deal');
 const { ORDER_STATUSES } = Order;
 const User = require('../models/User');
 const AppError = require('../utils/appError');
@@ -10,6 +12,7 @@ const {
   aggregateRequiredIngredients,
   validateStockAvailability,
   deductStockForOrder,
+  restoreStockForOrder,
   checkAndNotifyLowStock,
 } = require('../utils/stockService');
 const { sendOrderConfirmationEmail } = require('../utils/emailService');
@@ -26,6 +29,7 @@ const {
 } = require('../middleware/validateMiddleware');
 
 const VALID_SIZES = ['small', 'medium', 'large'];
+const CUSTOMER_CANCELLABLE_STATUSES = ['Order Received', 'In Kitchen'];
 const SIZE_MULTIPLIERS = {
   small: 0.85,
   medium: 1.0,
@@ -192,13 +196,73 @@ const buildResolvedOrderItems = async (rawItems) => {
   return resolvedItems;
 };
 
-const computeOrderPricing = (resolvedItems) => {
-  const subtotal = roundCurrency(resolvedItems.reduce((sum, item) => sum + item.subtotal, 0));
-  const tax = roundCurrency(subtotal * 0.05); // 5% tax
-  const deliveryFee = subtotal >= 500 ? 0 : 40;
-  const totalAmount = roundCurrency(subtotal + tax + deliveryFee);
+const resolveActiveDeal = async (rawCode) => {
+  if (rawCode === undefined || rawCode === null) return null;
+  if (typeof rawCode !== 'string') {
+    throw new AppError('Deal code must be a string.', 400);
+  }
+  const normalizedCode = rawCode.trim();
+  if (!normalizedCode) return null;
 
-  return { subtotal, tax, deliveryFee, totalAmount };
+  const code = assertPlainString(normalizedCode, 'Deal code', {
+    minLen: 3,
+    maxLen: 24,
+  }).toUpperCase();
+  if (!/^[A-Z0-9-]+$/.test(code)) {
+    throw new AppError('Deal code may contain only letters, numbers, and hyphens.', 400);
+  }
+
+  const now = new Date();
+  const deal = await Deal.findOne({
+    code,
+    isActive: true,
+    startsAt: { $lte: now },
+    endsAt: { $gt: now },
+  });
+  if (!deal) {
+    throw new AppError('That deal code is invalid, inactive, or expired.', 400);
+  }
+  return deal;
+};
+
+const getDealSummary = (deal, discount) =>
+  deal
+    ? {
+        title: deal.title,
+        code: deal.code,
+        discountType: deal.discountType,
+        discountValue: deal.discountValue,
+        discountAmount: discount,
+      }
+    : null;
+
+const computeOrderPricing = (resolvedItems, deal = null) => {
+  const subtotal = roundCurrency(resolvedItems.reduce((sum, item) => sum + item.subtotal, 0));
+  const discount = deal
+    ? roundCurrency(
+        Math.min(
+          subtotal,
+          deal.discountType === 'percent'
+            ? (subtotal * deal.discountValue) / 100
+            : deal.discountValue,
+        ),
+      )
+    : 0;
+  const taxableSubtotal = roundCurrency(subtotal - discount);
+  const tax = roundCurrency(taxableSubtotal * 0.05); // 5% tax
+  const deliveryFee = subtotal >= 500 ? 0 : 40;
+  const totalAmount = roundCurrency(taxableSubtotal + tax + deliveryFee);
+
+  return { subtotal, discount, tax, deliveryFee, totalAmount };
+};
+
+const ensureDealMeetsStripeMinimum = (pricing, deal) => {
+  if (deal && Math.round(pricing.totalAmount * 100) < 50) {
+    throw new AppError(
+      "This deal brings the order below Stripe's minimum charge. Add more items or use a smaller discount.",
+      400,
+    );
+  }
 };
 
 const validateDeliveryAddress = (addressInput) => {
@@ -219,7 +283,12 @@ const validateDeliveryAddress = (addressInput) => {
  * Shared idempotent order finalization used by both verifyPayment and Stripe webhook.
  */
 const finalizePaidOrder = async ({ order, paymentIntentId, checkoutSessionId, paymentStatus, actorId }) => {
-  if (order.payment.status === 'paid' && order.stockDeducted) {
+  if (
+    order.payment.status === 'refunded' ||
+    order.cancellation?.status === 'completed' ||
+    order.status === 'Cancelled' ||
+    (order.payment.status === 'paid' && order.stockDeducted)
+  ) {
     return order;
   }
 
@@ -265,6 +334,56 @@ const finalizePaidOrder = async ({ order, paymentIntentId, checkoutSessionId, pa
   return order;
 };
 
+const finalizeCancelledOrder = async ({ orderId, actorId, refund }) => {
+  const session = await mongoose.startSession();
+  let cancelledOrder;
+  let completedNow = false;
+
+  try {
+    await session.withTransaction(async () => {
+      completedNow = false;
+      const order = await Order.findById(orderId).session(session);
+      if (!order) throw new AppError('Order not found.', 404);
+      if (order.cancellation?.status === 'completed') {
+        cancelledOrder = order;
+        return;
+      }
+      if (order.cancellation?.status !== 'processing') {
+        throw new AppError('Order cancellation is not awaiting a refund.', 409);
+      }
+      if (!CUSTOMER_CANCELLABLE_STATUSES.includes(order.status)) {
+        throw new AppError('This order can no longer be cancelled.', 409);
+      }
+
+      if (order.stockDeducted && !order.stockRestored) {
+        await restoreStockForOrder(order.items, session);
+        order.stockRestored = true;
+      }
+
+      order.status = 'Cancelled';
+      order.payment.status = 'refunded';
+      order.payment.stripePaymentStatus = refund.status || 'succeeded';
+      order.cancellation.status = 'completed';
+      order.cancellation.refundId = refund.id || order.cancellation.refundId;
+      order.cancellation.completedAt = new Date();
+      order.statusHistory.push({
+        status: 'Cancelled',
+        updatedAt: new Date(),
+        updatedBy: actorId || order.user,
+        note: 'Customer cancellation completed with a full Stripe refund.',
+      });
+
+      await order.save({ session });
+      cancelledOrder = order;
+      completedNow = true;
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  return { order: cancelledOrder, completedNow };
+};
+
 /**
  * POST /api/orders/preview
  * Computes authoritative order summary & checks stock availability before payment.
@@ -274,13 +393,16 @@ const previewOrderSummary = asyncHandler(async (req, res) => {
   const requiredMap = aggregateRequiredIngredients(resolvedItems);
   await validateStockAvailability(requiredMap);
 
-  const pricing = computeOrderPricing(resolvedItems);
+  const deal = await resolveActiveDeal(req.body.dealCode);
+  const pricing = computeOrderPricing(resolvedItems, deal);
+  ensureDealMeetsStripeMinimum(pricing, deal);
 
   res.status(200).json({
     success: true,
     data: {
       items: resolvedItems,
       pricing,
+      deal: getDealSummary(deal, pricing.discount),
       currency: getStripeCurrency(),
     },
   });
@@ -305,7 +427,9 @@ const createOrder = asyncHandler(async (req, res) => {
   const requiredMap = aggregateRequiredIngredients(resolvedItems);
   await validateStockAvailability(requiredMap);
 
-  const pricing = computeOrderPricing(resolvedItems);
+  const deal = await resolveActiveDeal(req.body.dealCode);
+  const pricing = computeOrderPricing(resolvedItems, deal);
+  ensureDealMeetsStripeMinimum(pricing, deal);
   const currency = getStripeCurrency();
   const amountInMinorUnits = Math.round(pricing.totalAmount * 100);
 
@@ -317,6 +441,7 @@ const createOrder = asyncHandler(async (req, res) => {
     user: req.user._id,
     items: resolvedItems,
     pricing,
+    dealCode: deal?.code || '',
     deliveryAddress,
     notes,
     payment: {
@@ -347,6 +472,7 @@ const createOrder = asyncHandler(async (req, res) => {
         orderId: order._id.toString(),
         orderNumber: order.orderNumber,
         userId: req.user._id.toString(),
+        dealCode: deal?.code || '',
       },
     });
 
@@ -374,16 +500,45 @@ const createOrder = asyncHandler(async (req, res) => {
   const successUrl = resolveSafeRedirectUrl(req.body.successUrl, defaultSuccessUrl);
   const cancelUrl = resolveSafeRedirectUrl(req.body.cancelUrl, defaultCancelUrl);
 
-  const lineItems = resolvedItems.map((item) => ({
-    price_data: {
-      currency,
-      product_data: {
-        name: `${item.name} (${item.size})`,
+  let lineItems;
+  if (pricing.discount > 0) {
+    const itemSubtotalMinor = resolvedItems.map((item) => Math.round(item.subtotal * 100));
+    const orderSubtotalMinor = itemSubtotalMinor.reduce((sum, amount) => sum + amount, 0);
+    const discountMinor = Math.round(pricing.discount * 100);
+    let allocatedDiscountMinor = 0;
+    lineItems = resolvedItems
+      .map((item, index) => {
+        const itemDiscountMinor =
+          index === resolvedItems.length - 1
+            ? discountMinor - allocatedDiscountMinor
+            : Math.floor((discountMinor * itemSubtotalMinor[index]) / orderSubtotalMinor);
+        allocatedDiscountMinor += itemDiscountMinor;
+        const discountedItemMinor = itemSubtotalMinor[index] - itemDiscountMinor;
+        if (discountedItemMinor <= 0) return null;
+        return {
+          price_data: {
+            currency,
+            product_data: {
+              name: `${item.name} (${item.size}, ${item.quantity}x)`,
+            },
+            unit_amount: discountedItemMinor,
+          },
+          quantity: 1,
+        };
+      })
+      .filter(Boolean);
+  } else {
+    lineItems = resolvedItems.map((item) => ({
+      price_data: {
+        currency,
+        product_data: {
+          name: `${item.name} (${item.size})`,
+        },
+        unit_amount: Math.round(item.unitPrice * 100),
       },
-      unit_amount: Math.round(item.unitPrice * 100),
-    },
-    quantity: item.quantity,
-  }));
+      quantity: item.quantity,
+    }));
+  }
 
   if (pricing.tax > 0) {
     lineItems.push({
@@ -418,6 +573,7 @@ const createOrder = asyncHandler(async (req, res) => {
       orderId: order._id.toString(),
       orderNumber: order.orderNumber,
       userId: req.user._id.toString(),
+      dealCode: deal?.code || '',
     },
   });
 
@@ -545,6 +701,155 @@ const verifyPayment = asyncHandler(async (req, res) => {
   });
 });
 
+const cancelMyOrder = asyncHandler(async (req, res) => {
+  const orderId = assertValidObjectId(req.params.id, 'order ID');
+  let order = await Order.findOne({ _id: orderId, user: req.user._id });
+  if (!order) throw new AppError('Order not found.', 404);
+
+  if (order.cancellation?.status === 'completed') {
+    return res.status(200).json({
+      success: true,
+      message: 'This order has already been cancelled and refunded.',
+      data: { order },
+    });
+  }
+  if (!CUSTOMER_CANCELLABLE_STATUSES.includes(order.status)) {
+    throw new AppError('Orders can only be cancelled before they are sent for delivery.', 409);
+  }
+  if (order.payment.status !== 'paid') {
+    throw new AppError('Only paid orders can be cancelled from order history.', 409);
+  }
+
+  if (order.cancellation?.status !== 'processing') {
+    order = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        user: req.user._id,
+        status: { $in: CUSTOMER_CANCELLABLE_STATUSES },
+        'payment.status': 'paid',
+        'cancellation.status': { $in: ['none', null] },
+      },
+      {
+        $set: {
+          'cancellation.status': 'processing',
+          'cancellation.requestedAt': new Date(),
+        },
+      },
+      { new: true }
+    );
+    if (!order) {
+      order = await Order.findOne({ _id: orderId, user: req.user._id });
+      if (!order) throw new AppError('Order not found.', 404);
+      if (order.cancellation?.status === 'completed') {
+        return res.status(200).json({
+          success: true,
+          message: 'This order has already been cancelled and refunded.',
+          data: { order },
+        });
+      }
+      if (order.cancellation?.status !== 'processing') {
+        throw new AppError('Order status changed. Refresh the page and try again.', 409);
+      }
+    }
+  }
+
+  const stripe = getStripeInstance();
+  let paymentIntentId = order.payment.stripePaymentIntentId;
+  if (!paymentIntentId && order.payment.stripeCheckoutSessionId) {
+    const checkoutSession = await stripe.checkout.sessions.retrieve(
+      order.payment.stripeCheckoutSessionId
+    );
+    if (checkoutSession.payment_status !== 'paid') {
+      throw new AppError('Stripe has not confirmed payment for this order.', 409);
+    }
+    paymentIntentId =
+      typeof checkoutSession.payment_intent === 'string'
+        ? checkoutSession.payment_intent
+        : checkoutSession.payment_intent?.id || '';
+    if (paymentIntentId) {
+      await Order.updateOne(
+        { _id: orderId, 'cancellation.status': 'processing' },
+        { $set: { 'payment.stripePaymentIntentId': paymentIntentId } }
+      );
+    }
+  }
+  if (!paymentIntentId) {
+    throw new AppError('Stripe payment reference is missing; contact support for this order.', 409);
+  }
+
+  let refund;
+  try {
+    refund = await stripe.refunds.create(
+      {
+        payment_intent: paymentIntentId,
+        reason: 'requested_by_customer',
+        metadata: {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+        },
+      },
+      {
+        idempotencyKey: `customer-order-cancel-${order._id}-${order.cancellation.attempt || 1}`,
+      }
+    );
+  } catch (error) {
+    console.error('[Order Cancellation Refund Error]', error.message);
+    throw new AppError(
+      'Stripe could not confirm the refund. Cancellation is still processing; retry shortly.',
+      502
+    );
+  }
+
+  if (refund.status === 'failed' || refund.status === 'canceled') {
+    await Order.updateOne(
+      { _id: orderId, 'cancellation.status': 'processing' },
+      {
+        $set: { 'cancellation.status': 'none', 'cancellation.refundId': '' },
+        $inc: { 'cancellation.attempt': 1 },
+      }
+    );
+    throw new AppError('Stripe could not issue the refund. Please try cancelling again.', 502);
+  }
+
+  if (refund.status !== 'succeeded') {
+    await Order.updateOne(
+      { _id: orderId, 'cancellation.status': 'processing' },
+      { $set: { 'cancellation.refundId': refund.id } }
+    );
+    const latestOrder = await Order.findOne({ _id: orderId, user: req.user._id });
+    if (latestOrder?.cancellation?.status === 'completed') {
+      return res.status(200).json({
+        success: true,
+        message: 'Order cancelled and full refund completed.',
+        data: { order: latestOrder },
+      });
+    }
+    return res.status(202).json({
+      success: true,
+      message: 'Stripe is processing the refund. Check this order again shortly.',
+      data: { order: latestOrder },
+    });
+  }
+
+  const result = await finalizeCancelledOrder({
+    orderId,
+    actorId: req.user._id,
+    refund,
+  });
+  if (result.completedNow) {
+    emitOrderStatusUpdated(result.order);
+    checkAndNotifyLowStock().catch((err) => {
+      console.error('[Post-Cancellation Low-Stock Check Error]', err.message);
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: 'Order cancelled and full Stripe refund completed.',
+    data: { order: result.order },
+  });
+});
+
 /**
  * POST /api/orders/webhook
  * Stripe webhook handler (raw body required). Keeps order state synced asynchronously.
@@ -613,6 +918,40 @@ const stripeWebhookHandler = async (req, res) => {
         order.payment.stripePaymentStatus = intent.status;
         await order.save();
       }
+    } else if (event.type === 'charge.refunded') {
+      const charge = event.data.object;
+      const paymentIntentId =
+        typeof charge.payment_intent === 'string'
+          ? charge.payment_intent
+          : charge.payment_intent?.id;
+      const fullyRefunded =
+        charge.refunded === true ||
+        (typeof charge.amount === 'number' &&
+          typeof charge.amount_refunded === 'number' &&
+          charge.amount_refunded >= charge.amount);
+
+      if (paymentIntentId && fullyRefunded) {
+        const order = await Order.findOne({
+          'payment.stripePaymentIntentId': paymentIntentId,
+          'cancellation.status': 'processing',
+        });
+        if (order) {
+          const result = await finalizeCancelledOrder({
+            orderId: order._id,
+            actorId: order.user,
+            refund: {
+              id: order.cancellation.refundId,
+              status: 'succeeded',
+            },
+          });
+          if (result.completedNow) {
+            emitOrderStatusUpdated(result.order);
+            checkAndNotifyLowStock().catch((err) => {
+              console.error('[Post-Cancellation Low-Stock Check Error]', err.message);
+            });
+          }
+        }
+      }
     }
 
     return res.status(200).json({ received: true });
@@ -630,7 +969,9 @@ const getMyOrders = asyncHandler(async (req, res) => {
   const filter = { user: req.user._id };
 
   if (!includePending) {
-    filter['payment.status'] = 'paid';
+    filter['payment.status'] = { $in: ['paid', 'refunded'] };
+  } else {
+    filter['payment.status'] = { $in: ['paid', 'pending', 'refunded'] };
   }
 
   const orders = await Order.find(filter).sort({ createdAt: -1 });
@@ -730,6 +1071,8 @@ const getAllOrders = asyncHandler(async (req, res) => {
 
   if (typeof paymentStatus === 'string' && paymentStatus.trim()) {
     filter['payment.status'] = paymentStatus.trim();
+  } else if (typeof status === 'string' && status.trim() === 'Cancelled') {
+    filter['payment.status'] = { $in: ['paid', 'refunded'] };
   } else {
     filter['payment.status'] = 'paid';
   }
@@ -782,26 +1125,48 @@ const updateOrderStatus = asyncHandler(async (req, res) => {
     throw new AppError('Order not found.', 404);
   }
 
+  if (order.cancellation?.status === 'processing') {
+    throw new AppError('A Stripe refund is processing; the order status cannot be changed yet.', 409);
+  }
+  if (order.status === 'Cancelled' && nextStatus !== 'Cancelled') {
+    throw new AppError('A cancelled order cannot be reopened.', 409);
+  }
+
   if (order.payment.status !== 'paid' && nextStatus !== 'Cancelled') {
     throw new AppError('Cannot advance order status before payment is verified.', 400);
   }
 
-  order.status = nextStatus;
-  order.statusHistory.push({
-    status: nextStatus,
-    updatedAt: new Date(),
-    updatedBy: req.user._id,
-    note,
-  });
+  const updatedOrder = await Order.findOneAndUpdate(
+    {
+      _id: req.params.id,
+      'cancellation.status': { $in: ['none', null] },
+    },
+    {
+      $set: { status: nextStatus },
+      $push: {
+        statusHistory: {
+          status: nextStatus,
+          updatedAt: new Date(),
+          updatedBy: req.user._id,
+          note,
+        },
+      },
+    },
+    { new: true, runValidators: true }
+  );
+  if (!updatedOrder) {
+    throw new AppError(
+      'Order changed during this update or a refund is processing. Refresh and try again.',
+      409
+    );
+  }
 
-  await order.save();
-
-  emitOrderStatusUpdated(order);
+  emitOrderStatusUpdated(updatedOrder);
 
   res.status(200).json({
     success: true,
     message: `Order status updated to "${nextStatus}".`,
-    data: { order },
+    data: { order: updatedOrder },
   });
 });
 
@@ -809,6 +1174,7 @@ module.exports = {
   previewOrderSummary,
   createOrder,
   verifyPayment,
+  cancelMyOrder,
   stripeWebhookHandler,
   getMyOrders,
   getOrderById,

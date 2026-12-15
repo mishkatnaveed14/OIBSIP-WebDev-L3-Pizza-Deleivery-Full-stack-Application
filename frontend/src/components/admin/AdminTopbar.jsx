@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   ChevronDown,
+  ClipboardList,
   LogOut,
   Menu,
   Search,
@@ -22,7 +24,8 @@ export function AdminTopbar({
   searchValue = '',
   onSearchChange,
   unreadCount = 0,
-  onNotificationsClick,
+  notifications = [],
+  onNotificationSelect,
   adminName = 'Store Admin',
   adminEmail = '',
   onProfileClick,
@@ -30,6 +33,7 @@ export function AdminTopbar({
   onMenuClick,
 }) {
   const [accountOpen, setAccountOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const reduceMotion = useReducedMotion();
   const duration = reduceMotion ? 0 : 0.16;
 
@@ -63,25 +67,89 @@ export function AdminTopbar({
             type="search"
             value={searchValue}
             onChange={(event) => onSearchChange?.(event.target.value)}
-            placeholder="Search orders, customers..."
+            placeholder="Search order number..."
             aria-label="Search admin dashboard"
             className="h-10 w-full rounded-xl border border-stone-200 bg-white pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-tomato-400 focus:ring-4 focus:ring-tomato-600/10 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
           />
         </label>
 
-        <button
-          type="button"
-          onClick={onNotificationsClick}
-          aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
-          className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-600 transition hover:border-tomato-200 hover:text-tomato-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tomato-600 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300"
-        >
-          <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
-          {unreadCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[#FAF8F5] bg-tomato-600 px-1 text-[9px] font-extrabold leading-none text-white dark:border-[#11100F]">
-              {unreadCount > 9 ? '9+' : unreadCount}
-            </span>
-          )}
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setNotificationsOpen((open) => !open)}
+            aria-haspopup="dialog"
+            aria-expanded={notificationsOpen}
+            aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} active alerts` : ''}`}
+            className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-600 transition hover:border-tomato-200 hover:text-tomato-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tomato-600 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300"
+          >
+            <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
+            {unreadCount > 0 && (
+              <span className="absolute -right-1 -top-1 flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full border-2 border-[#FAF8F5] bg-tomato-600 px-1 text-[9px] font-extrabold leading-none text-white dark:border-[#11100F]">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )}
+          </button>
+          <AnimatePresence>
+            {notificationsOpen && (
+              <motion.div
+                initial={reduceMotion ? false : { opacity: 0, y: -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduceMotion ? undefined : { opacity: 0, y: -6, scale: 0.98 }}
+                transition={{ duration }}
+                role="dialog"
+                aria-label="Active dashboard alerts"
+                className="absolute right-0 top-[calc(100%+0.65rem)] z-40 w-[min(90vw,360px)] overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xl shadow-stone-950/10 dark:border-stone-700 dark:bg-stone-900"
+              >
+                <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3 dark:border-stone-800">
+                  <p className="text-sm font-bold text-stone-900 dark:text-stone-100">Active alerts</p>
+                  <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+                    {notifications.length} total
+                  </span>
+                </div>
+                {notifications.length === 0 ? (
+                  <p className="px-4 py-6 text-center text-sm text-stone-500 dark:text-stone-400">
+                    All caught up. No order or stock alerts.
+                  </p>
+                ) : (
+                  <ul className="max-h-80 divide-y divide-stone-100 overflow-y-auto dark:divide-stone-800">
+                    {notifications.map((notification) => (
+                      <li key={notification.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotificationsOpen(false);
+                            onNotificationSelect?.(notification.section);
+                          }}
+                          className="flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-tomato-600 dark:hover:bg-stone-800/70"
+                        >
+                          <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                            notification.type === 'stock'
+                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-orange-100 text-tomato-700 dark:bg-orange-950/60 dark:text-orange-300'
+                          }`}>
+                            {notification.type === 'stock' ? (
+                              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-bold text-stone-900 dark:text-stone-100">
+                              {notification.title}
+                            </span>
+                            <span className="mt-1 block text-xs leading-relaxed text-stone-500 dark:text-stone-400">
+                              {notification.description}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
         <div className="relative">
           <button
@@ -163,7 +231,7 @@ export function AdminTopbar({
           type="search"
           value={searchValue}
           onChange={(event) => onSearchChange?.(event.target.value)}
-          placeholder="Search orders, customers..."
+          placeholder="Search order number..."
           aria-label="Search admin dashboard"
           className="h-10 w-full rounded-xl border border-stone-200 bg-white pl-10 pr-3 text-sm text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-tomato-400 focus:ring-4 focus:ring-tomato-600/10 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
         />

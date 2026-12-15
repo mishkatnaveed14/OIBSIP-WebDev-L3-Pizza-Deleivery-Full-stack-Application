@@ -13,6 +13,8 @@ const authRoutes = require('./routes/authRoutes');
 const pizzaRoutes = require('./routes/pizzaRoutes');
 const inventoryRoutes = require('./routes/inventoryRoutes');
 const orderRoutes = require('./routes/orderRoutes');
+const adminRoutes = require('./routes/adminRoutes');
+const dealRoutes = require('./routes/dealRoutes');
 
 const app = express();
 
@@ -72,6 +74,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/pizzas', pizzaRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/deals', dealRoutes);
+app.use('/api/admin', adminRoutes);
 
 // 404 & centralized error middleware
 app.use(notFoundHandler);

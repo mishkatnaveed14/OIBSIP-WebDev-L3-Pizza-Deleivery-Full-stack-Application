@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Radio } from "lucide-react";
+import { ArrowLeft, Radio, XCircle } from "lucide-react";
 import { Layout } from "../components/layout/Layout";
 import { LiveTrackingMap } from "../components/tracking/LiveTrackingMap";
 import { SAMPLE_DEMO_ORDER } from "../data/previewCatalog";
@@ -21,6 +21,9 @@ function OrderTrackingPage() {
   const [loading, setLoading] = useState(!isDemo);
   const [error, setError] = useState(null);
   const [sseConnected, setSseConnected] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+  const [cancelNotice, setCancelNotice] = useState("");
+  const [cancelling, setCancelling] = useState(false);
   useEffect(() => {
     if (!id || isDemo) return;
     if (!token) {
@@ -53,6 +56,14 @@ function OrderTrackingPage() {
             ...prev,
             status: payload.status,
             statusHistory: payload.statusHistory || prev.statusHistory,
+            payment: {
+              ...prev.payment,
+              status: payload.paymentStatus || prev.payment?.status
+            },
+            cancellation: {
+              ...prev.cancellation,
+              status: payload.cancellationStatus || prev.cancellation?.status
+            },
             updatedAt: payload.updatedAt
           } : prev
         );
@@ -67,6 +78,30 @@ function OrderTrackingPage() {
       eventSource.close();
     };
   }, [id, token, isDemo]);
+  const handleCancelOrder = async () => {
+    const checkingRefund = order?.cancellation?.status === "processing";
+    if (
+      !checkingRefund &&
+      !window.confirm(
+        `Cancel order #${order.orderNumber}? A full refund will be requested from Stripe.`
+      )
+    ) {
+      return;
+    }
+
+    setCancelling(true);
+    setCancelError("");
+    setCancelNotice("");
+    try {
+      const response = await ordersApi.cancel(order._id);
+      setOrder(response.data.order);
+      setCancelNotice(response.message);
+    } catch (requestError) {
+      setCancelError(parseApiError(requestError).message);
+    } finally {
+      setCancelling(false);
+    }
+  };
   const simulateDemoStage = (status) => {
     setOrder(
       (prev) => prev ? {
@@ -128,6 +163,41 @@ function OrderTrackingPage() {
                 </div>}
             </div>
 
+            {cancelNotice && (
+              <div role="status" className="rounded-xl border border-basil-600/30 bg-basil-500/10 p-3 text-sm text-basil-700 dark:text-basil-400">
+                {cancelNotice}
+              </div>
+            )}
+            {cancelError && (
+              <div role="alert" className="rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-3 text-sm text-red-700 dark:text-red-300">
+                {cancelError}
+              </div>
+            )}
+            {!isDemo &&
+              order.payment?.status === "paid" &&
+              ["Order Received", "In Kitchen"].includes(order.status) && (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-orange-200 bg-[#FFF8F3] p-4 dark:border-orange-950 dark:bg-[#24150F]">
+                  <p className="text-sm text-stone-700 dark:text-stone-300">
+                    {order.cancellation?.status === "processing"
+                      ? "Your Stripe refund is processing. Check again for an update."
+                      : "You can cancel before the order is sent for delivery. A full Stripe refund will be requested."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCancelOrder}
+                    disabled={cancelling}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-red-200 px-4 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+                  >
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                    {cancelling
+                      ? "Checking..."
+                      : order.cancellation?.status === "processing"
+                        ? "Check refund"
+                        : "Cancel order"}
+                  </button>
+                </div>
+              )}
+
             <LiveTrackingMap
     status={order.status}
     city={order.deliveryAddress.city}
@@ -157,9 +227,15 @@ function OrderTrackingPage() {
                 </ul>
 
                 <div className="border-t border-stone-200 dark:border-stone-800 pt-3 flex justify-between text-base font-bold">
-                  <span>Total Paid</span>
+                  <span>{order.payment?.status === "refunded" ? "Refunded" : "Total Paid"}</span>
                   <span className="font-mono tabular-nums">{formatINR(order.pricing.totalAmount)}</span>
                 </div>
+                {order.pricing.discount > 0 && (
+                  <div className="flex justify-between text-sm font-semibold text-basil-700 dark:text-basil-400">
+                    <span>Deal saved{order.dealCode ? ` (${order.dealCode})` : ""}</span>
+                    <span className="font-mono tabular-nums">{formatINR(order.pricing.discount)}</span>
+                  </div>
+                )}
               </div>
 
               {

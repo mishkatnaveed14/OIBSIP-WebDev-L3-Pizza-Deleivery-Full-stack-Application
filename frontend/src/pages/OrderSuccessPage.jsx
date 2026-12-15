@@ -136,6 +136,12 @@ function OrderSuccessPage() {
                       {formatINR(order.pricing.totalAmount)}
                     </span>
                   </div>
+                  {order.pricing.discount > 0 && (
+                    <div className="flex justify-between font-semibold text-basil-700 dark:text-basil-400">
+                      <span>Deal saved{order.dealCode ? ` (${order.dealCode})` : ""}</span>
+                      <span className="font-mono tabular-nums">{formatINR(order.pricing.discount)}</span>
+                    </div>
+                  )}
                 </div>}
 
               <Link
