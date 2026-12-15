@@ -1,0 +1,6 @@
+{
+  "name": "Forno Vivo — Wood-Fired Pizza & Craft Delivery",
+  "description": "Artisanal wood-fired pizza storefront with scroll-driven craft storytelling, interactive 3D pizza builder, and live kitchen-to-door tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,71 +1,62 @@
-import { useState, useEffect } from 'react'
-import { motion } from 'framer-motion'
+import { Link, useLocation } from "react-router-dom";
+import { Flame, Compass, MapPin, Pizza, ShoppingBag } from "lucide-react";
+import { useCartStore } from "../../store/useCartStore";
+function MobileBottomNav() {
+  const location = useLocation();
+  const items = useCartStore((s) => s.items);
+  const setDrawerOpen = useCartStore((s) => s.setDrawerOpen);
+  const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  const isActive = (path) => path === "/" ? location.pathname === "/" : location.pathname.startsWith(path);
+  return <nav
+    aria-label="Mobile bottom navigation"
+    className="fixed bottom-0 left-0 right-0 z-30 md:hidden bg-[#FAF8F5]/95 dark:bg-[#11100F]/95 backdrop-blur-md border-t border-stone-200 dark:border-stone-800"
+  >
+      <div className="grid grid-cols-5 items-center h-16 px-1">
+        <Link
+    to="/"
+    className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
+  >
+          <Flame className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Story</span>
+        </Link>
 
-export function MobileBottomNav({ isDark }) {
-  const [isVisible, setIsVisible] = useState(true)
-  const [lastScrollY, setLastScrollY] = useState(0)
+        <Link
+    to="/menu"
+    className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/menu") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
+  >
+          <Pizza className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Menu</span>
+        </Link>
 
-  const handleScroll = () => {
-    const currentScrollY = window.scrollY
-    const isScrollingDown = currentScrollY > lastScrollY
-    const isScrollingUp = currentScrollY < lastScrollY
+        <Link
+    to="/builder"
+    className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/builder") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
+  >
+          <Compass className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">3D Studio</span>
+        </Link>
 
-    setLastScrollY(currentScrollY)
+        <Link
+    to="/orders"
+    className={`flex flex-col items-center justify-center min-h-[44px] min-w-[44px] transition-colors ${isActive("/orders") ? "text-tomato-600 dark:text-tomato-500" : "text-stone-500 dark:text-stone-400"}`}
+  >
+          <MapPin className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap">Track</span>
+        </Link>
 
-    if (isScrollingDown) {
-      setIsVisible(false)
-    } else if (isScrollingUp) {
-      setIsVisible(true)
-    }
-  }
-
-  useEffect(() => {
-    window.addEventListener('scroll', handleScroll)
-    return () => window.removeEventListener('scroll', handleScroll)
-  }, [])
-
-  const themeClasses = isDark
-    ? 'bg-charcoal-900 text-white'
-    : 'bg-white border-t border-charcoal-200 dark:border-charcoal-700'
-
-  const navItems = [
-    { path: '/', label: 'Home', active: false },
-    { path: '/menu', label: 'Menu', active: false },
-    { path: '/build', label: 'Build', active: false },
-    { path: '/orders', label: 'Orders', active: false },
-    { path: '/profile', label: 'Profile', active: false }
-  ]
-
-  return (
-    <motion.div
-      className={`${themeClasses} fixed bottom-0 w-full z-50 dark:shadow-lg dark:shadow-xl transition-all duration-300 ease-in-out`}
-      initial={{ y: 100 }}
-      animate={{ y: isVisible ? 0 : -20, opacity: isVisible ? 1 : 0 }}
-      exit={{ y: 100, opacity: 0 }}
-      transition={{ duration: 0.3 }}
-    >
-      <div className="bg-white dark:bg-charcoal-900 border-t border-charcoal-200 dark:border-charcoal-700 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-center items-center h-14 px-3 sm:px-6">
-            {navItems.map((item, index) => (
-              <motion.button
-                key={index}
-                to={item.path}
-                className={`px-3 py-2 rounded-full text-sm font-medium transition-all duration-200 ${
-                  item.active
-                    ? 'bg-tomato-500 text-white'
-                    : 'text-gray-600 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-300'
-                }`}
-                onClick={() => setIsVisible(true)}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-              >
-                {item.label}
-              </motion.button>
-            ))}
-          </div>
-        </div>
+        <button
+    type="button"
+    onClick={() => setDrawerOpen(true)}
+    className="relative flex flex-col items-center justify-center min-h-[44px] min-w-[44px] text-stone-700 dark:text-stone-200"
+  >
+          <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+          <span className="text-[11px] font-medium mt-0.5 whitespace-nowrap tabular-nums">
+            Bag ({totalCount})
+          </span>
+        </button>
       </div>
-    </motion.div>
-  )
+    </nav>;
 }
+export {
+  MobileBottomNav
+};

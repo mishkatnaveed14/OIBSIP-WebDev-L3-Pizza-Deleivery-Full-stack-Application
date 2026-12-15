@@ -1,0 +1,741 @@
+PROJECT: Pizza delivery app. Multi-page website (React Router).
+STACK: Vite + React, Tailwind, Framer Motion, React Three Fiber, GSAP, Zustand, axios, Stripe.
+FOLDERS: /backend ready hai (kabhi mat badlo). Sara code /frontend/src mein jayega.
+
+BACKEND KI LIST (API MAP):
+pizza Delivery & Inventory Management — Backend API Map
+Generated directly from the backend/ implementation (server.js, routes/*, controllers/*, models/*, middleware/*, utils/*).
+1. Base URL, Port & API Prefix
+Default Port: 5000 (process.env.PORT || 5000)
+Base URL (Local Dev): http://localhost:5000
+API Prefix: /api
+Mounted Route Prefixes:
+/api/health
+/api/auth
+/api/pizzas
+/api/inventory
+/api/orders
+2. Standard Response & Error Shapes
+Standard Error Shape (middleware/errorMiddleware.js)
+Every 4xx / 5xx error returns:
+JSON
+{
+  "success": false,
+  "message": "Human-readable error message",
+  "errors": ["Optional array of validation or stock shortage messages"]
+}
+Note: errors is only included when present (e.g., Mongoose ValidationError or stock shortage list). In non-production mode (NODE_ENV !== "production"), 500 responses also include "stack".
+Authentication Errors (middleware/authMiddleware.js)
+401: Missing/invalid/expired JWT, user deleted, or password changed after token issued.
+403: Unverified user ("Please verify your email address before accessing this resource.") or insufficient role ("You do not have permission to perform this action.").
+3. Complete Endpoint Reference
+A. Health
+GET /api/health
+Auth required: No
+Role: Public
+Success (200):
+JSON
+{
+  "success": true,
+  "status": "ok",
+  "timestamp": "2026-12-01T08:00:00.000Z"
+}
+B. Authentication (/api/auth)
+All routes below except GET /api/auth/me are rate-limited (authLimiter: 25 requests per 15 minutes per IP; 429 returns { "success": false, "message": "Too many authentication attempts. Please try again in 15 minutes." }).
+1. POST /api/auth/register
+Auth required: No
+Role: Public (always creates role: "user", isVerified: false)
+Request Body (application/json):
+name (string, required, 2–80 chars)
+email (string, required, valid email, 5–120 chars)
+password (string, required, 6–128 chars)
+phone (string, optional, max 20 chars)
+Success (201):
+JSON
+{
+  "success": true,
+  "message": "Registration successful. Please verify your email using the OTP or verification link sent to you.",
+  "data": {
+    "user": {
+      "id": "674...",
+      "name": "Jane Doe",
+      "email": "jane@example.com",
+      "role": "user",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": false,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 400 (missing/invalid field), 409 ("An account with this email already exists.")
+2. POST /api/auth/verify-email and GET /api/auth/verify-email
+Auth required: No
+Role: Public
+Request Input:
+Either token via query (?token=<rawToken>) or JSON body ({ "token": "<rawToken>" })
+OR { "email": "jane@example.com", "otp": "123456" } via JSON body
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Email verified successfully.",
+  "data": {
+    "token": "<JWT>",
+    "user": {
+      "id": "674...",
+      "name": "Jane Doe",
+      "email": "jane@example.com",
+      "role": "user",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 400 ("Provide either a verification token or email + 6-digit OTP." or "Verification token or OTP is invalid or has expired.")
+3. POST /api/auth/resend-verification
+Auth required: No
+Role: Public
+Request Body (application/json):
+email (string, required)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "A new verification OTP and link have been sent to your email."
+}
+(If user does not exist, still returns 200 with generic message: "If an unverified account exists for this email, a new verification code has been sent.")
+Errors: 400 ("This email address is already verified.")
+4. POST /api/auth/login
+Auth required: No
+Role: Public (only allows role === "user" and isVerified === true)
+Request Body (application/json):
+email (string, required)
+password (string, required)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Login successful.",
+  "data": {
+    "token": "<JWT>",
+    "user": {
+      "id": "674...",
+      "name": "Jane Doe",
+      "email": "jane@example.com",
+      "role": "user",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 400 (missing fields), 401 ("Invalid email or password."), 403 ("Email not verified. Please check your inbox for the verification OTP/link.")
+5. POST /api/auth/forgot-password
+Auth required: No
+Role: Public
+Request Body (application/json):
+email (string, required)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "If an account with that email exists, a password reset link has been sent."
+}
+Errors: 400 (invalid email), 500 (SMTP delivery error)
+6. POST /api/auth/reset-password
+Auth required: No
+Role: Public
+Request Body (application/json):
+token (string, required, min 10 chars)
+password (string, required, 6–128 chars)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Password has been reset successfully. You can now log in."
+}
+Errors: 400 ("Password reset token is invalid or has expired.")
+7. POST /api/auth/admin/setup
+Auth required: No (one-time bootstrap; locks once at least 1 admin exists in MongoDB)
+Role: Public (creates role: "admin", isVerified: true)
+Request Body (application/json):
+email (string, required)
+password (string, required, 8–128 chars)
+name (string, optional, defaults to "Store Administrator")
+setupPasscode (string, required only if ADMIN_PASSCODE env var is set on the backend)
+Success (201):
+JSON
+{
+  "success": true,
+  "message": "Initial admin account created successfully.",
+  "data": {
+    "token": "<JWT>",
+    "user": {
+      "id": "674...",
+      "name": "Store Administrator",
+      "email": "admin@pizzadelivery.com",
+      "role": "admin",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 403 (admin already exists or invalid setupPasscode), 409 (email already registered as normal user)
+8. POST /api/auth/admin/login
+Auth required: No
+Role: Public (isolated admin portal; only logs in role === "admin", or bootstraps from ADMIN_EMAIL + ADMIN_PASSCODE env vars if no conflict exists)
+Request Body (application/json):
+email (string, required)
+password (string, required)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Admin login successful.",
+  "data": {
+    "token": "<JWT>",
+    "user": {
+      "id": "674...",
+      "name": "Store Administrator",
+      "email": "admin@pizzadelivery.com",
+      "role": "admin",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 400 (missing fields), 401 ("Invalid admin credentials.")
+9. GET /api/auth/me
+Auth required: Yes (Authorization: Bearer <token>)
+Role: user or admin
+Success (200):
+JSON
+{
+  "success": true,
+  "data": {
+    "user": {
+      "id": "674...",
+      "name": "Jane Doe",
+      "email": "jane@example.com",
+      "role": "user",
+      "phone": "",
+      "address": { "street": "", "city": "", "state": "", "postalCode": "" },
+      "isVerified": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  }
+}
+Errors: 401, 403
+C. Pizzas & Custom Pizza Builder (/api/pizzas)
+1. GET /api/pizzas
+Auth required: No
+Role: Public
+Query Params (optional):
+category: "classic" | "specialty" | "veg" | "non-veg"
+search: string (regex match against name, description, tags)
+includeUnavailable: "true" (returns unavailable pizzas too; otherwise only isAvailable: true)
+Success (200):
+JSON
+{
+  "success": true,
+  "count": 4,
+  "data": {
+    "pizzas": [
+      {
+        "_id": "674...",
+        "name": "Classic Margherita",
+        "description": "San Marzano marinara, fresh mozzarella, and sweet basil on hand-tossed dough.",
+        "category": "classic",
+        "prices": { "small": 229, "medium": 349, "large": 499 },
+        "image": { "url": "", "publicId": "" },
+        "defaultIngredients": {
+          "base": { "_id": "674...", "name": "Classic Hand-Tossed", "stock": 50, "isAvailable": true },
+          "sauce": { "_id": "674...", "name": "San Marzano Marinara", "stock": 60, "isAvailable": true },
+          "cheese": { "_id": "674...", "name": "Fresh Mozzarella", "stock": 60, "isAvailable": true },
+          "vegetables": [{ "_id": "674...", "name": "Cherry Tomatoes", "stock": 50, "isAvailable": true }]
+        },
+        "tags": ["Bestseller", "Vegetarian"],
+        "isAvailable": true,
+        "createdAt": "2026-12-01T08:00:00.000Z",
+        "updatedAt": "2026-12-01T08:00:00.000Z"
+      }
+    ]
+  }
+}
+2. GET /api/pizzas/builder-options
+Auth required: No
+Role: Public
+Success (200):
+JSON
+{
+  "success": true,
+  "data": {
+    "bases": [
+      {
+        "id": "674...",
+        "name": "Classic Hand-Tossed",
+        "category": "base",
+        "description": "Soft, airy traditional crust",
+        "price": 120,
+        "image": { "url": "", "publicId": "" },
+        "inStock": true,
+        "stock": 50
+      }
+    ],
+    "sauces": [ /* same item shape with category: "sauce" */ ],
+    "cheeses": [ /* same item shape with category: "cheese" */ ],
+    "vegetables": [ /* same item shape with category: "vegetable" */ ]
+  }
+}
+3. GET /api/pizzas/:id
+Auth required: No
+Role: Public
+Success (200): { "success": true, "data": { "pizza": { ... } } } (populated defaultIngredients also include price)
+Errors: 400 (invalid ObjectId), 404 ("Pizza not found.")
+4. POST /api/pizzas
+Auth required: Yes (Authorization: Bearer <token>)
+Role: admin
+Content-Type: multipart/form-data (or application/json if no image file)
+Request Body Fields:
+name (string, required, 2–100 chars)
+description (string, required, 5–500 chars)
+category (string, optional, default "classic", enum: "classic" | "specialty" | "veg" | "non-veg")
+prices (object or JSON string in form-data, required: { "small": number, "medium": number, "large": number })
+defaultIngredients (object or JSON string, optional: { "base": id, "sauce": id, "cheese": id, "vegetables": [id] })
+tags (array of strings or JSON string, optional)
+isAvailable (boolean or "true"/"false", optional, default true)
+image (file field in multipart/form-data, optional, JPEG/PNG/WebP, max 5 MB)
+Success (201): { "success": true, "message": "Pizza created successfully.", "data": { "pizza": { ... } } }
+Errors: 400, 401, 403, 409 (duplicate name), 502/503 (Cloudinary failure/not configured)
+5. PUT /api/pizzas/:id
+Auth required: Yes
+Role: admin
+Content-Type: multipart/form-data or application/json
+Request Body Fields: Any subset of name, description, category, prices, defaultIngredients, tags, isAvailable, image
+Success (200): { "success": true, "message": "Pizza updated successfully.", "data": { "pizza": { ... } } }
+Errors: 400, 401, 403, 404, 409
+6. DELETE /api/pizzas/:id
+Auth required: Yes
+Role: admin
+Success (200): { "success": true, "message": "Pizza deleted successfully." }
+Errors: 400, 401, 403, 404
+D. Inventory Management (/api/inventory)
+All routes under /api/inventory require Authorization: Bearer <token> and role === "admin".
+1. GET /api/inventory
+Auth required: Yes | Role: admin
+Query Params (optional):
+category: "base" | "sauce" | "cheese" | "vegetable"
+lowStockOnly: "true"
+Success (200):
+JSON
+{
+  "success": true,
+  "count": 22,
+  "lowStockCount": 1,
+  "data": {
+    "items": [
+      {
+        "_id": "674...",
+        "name": "Classic Hand-Tossed",
+        "category": "base",
+        "description": "Soft, airy traditional crust",
+        "price": 120,
+        "stock": 50,
+        "unit": "pcs",
+        "lowStockThreshold": null,
+        "lowStockAlertSent": false,
+        "lastLowStockAlertAt": null,
+        "image": { "url": "", "publicId": "" },
+        "isAvailable": true,
+        "effectiveThreshold": 20,
+        "isLowStock": false
+      }
+    ],
+    "grouped": {
+      "base": [ /* items */ ],
+      "sauce": [ /* items */ ],
+      "cheese": [ /* items */ ],
+      "vegetable": [ /* items */ ]
+    }
+  }
+}
+Errors: 400 (invalid category filter), 401, 403
+2. POST /api/inventory
+Auth required: Yes | Role: admin
+Content-Type: multipart/form-data or application/json
+Request Body Fields:
+name (string, required, 2–80 chars)
+category (string, required: "base" | "sauce" | "cheese" | "vegetable")
+price (number >= 0, required)
+stock (number >= 0, optional, default 0)
+description (string, optional, max 300 chars)
+unit (string, optional, default "units", max 24 chars)
+lowStockThreshold (number >= 0 or empty, optional)
+isAvailable (boolean or "true"/"false", optional, default true)
+image (file, optional, JPEG/PNG/WebP, max 5 MB)
+Success (201): { "success": true, "message": "Inventory item created successfully.", "data": { "item": { ... } } }
+Errors: 400, 401, 403, 409 (duplicate { category, name })
+3. PUT /api/inventory/:id
+Auth required: Yes | Role: admin
+Content-Type: multipart/form-data or application/json
+Request Body Fields: Any subset of name, category, description, price, stock, unit, lowStockThreshold (null or "" clears override), isAvailable, image
+Success (200): { "success": true, "message": "Inventory item updated successfully.", "data": { "item": { ..., "effectiveThreshold": 20, "isLowStock": false } } }
+Errors: 400, 401, 403, 404, 409
+4. PATCH /api/inventory/:id/stock
+Auth required: Yes | Role: admin
+Request Body (application/json):
+Either { "stock": 40 } (absolute >= 0)
+OR { "adjustment": -5 } (relative delta; resulting stock must be >= 0)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Stock updated to 40 pcs.",
+  "data": {
+    "item": {
+      "_id": "674...",
+      "stock": 40,
+      "effectiveThreshold": 20,
+      "isLowStock": false
+    }
+  }
+}
+Errors: 400 (missing/invalid stock/adjustment or negative resulting stock), 401, 403, 404
+5. DELETE /api/inventory/:id
+Auth required: Yes | Role: admin
+Success (200): { "success": true, "message": "Inventory item deleted successfully." }
+Errors: 400, 401, 403, 404, 409 (if ingredient is referenced in any pizza's defaultIngredients)
+6. POST /api/inventory/check-low-stock
+Auth required: Yes | Role: admin
+Request Body: None
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Low-stock alert sent for 1 item(s).",
+  "data": {
+    "alertedCount": 1,
+    "recipient": "admin@pizzadelivery.local",
+    "items": [
+      { "name": "Basil Pesto", "category": "sauce", "stock": 12, "threshold": 20 }
+    ]
+  }
+}
+E. Orders & Stripe Payments (/api/orders)
+Shared Item Input Shape (for /preview and /create)
+Each element in items (1 to 25 items; quantity integer 1–50; size: "small" | "medium" | "large", defaults to "medium"):
+Pre-made pizza:
+JSON
+{
+  "itemType": "premade",
+  "pizzaId": "674...",
+  "size": "medium",
+  "quantity": 2
+}
+Custom pizza:
+JSON
+{
+  "itemType": "custom",
+  "name": "My Spicy Custom Pizza",
+  "baseId": "674...",
+  "sauceId": "674...",
+  "cheeseId": "674...",
+  "vegetableIds": ["674...", "674..."],
+  "size": "large",
+  "quantity": 1
+}
+1. POST /api/orders/preview
+Auth required: Yes | Role: user or admin
+Request Body (application/json):
+items: array (see Shared Item Input Shape)
+Success (200):
+JSON
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "itemType": "premade",
+        "pizza": "674...",
+        "name": "Classic Margherita",
+        "size": "medium",
+        "quantity": 2,
+        "unitPrice": 349,
+        "subtotal": 698,
+        "ingredients": {
+          "base": { "item": "674...", "name": "Classic Hand-Tossed", "price": 120 },
+          "sauce": { "item": "674...", "name": "San Marzano Marinara", "price": 40 },
+          "cheese": { "item": "674...", "name": "Fresh Mozzarella", "price": 60 },
+          "vegetables": [{ "item": "674...", "name": "Cherry Tomatoes", "price": 35 }]
+        }
+      }
+    ],
+    "pricing": {
+      "subtotal": 698,
+      "tax": 34.9,
+      "deliveryFee": 0,
+      "totalAmount": 732.9
+    },
+    "currency": "inr"
+  }
+}
+Pricing rules in orderController.js: tax = 5% of subtotal; deliveryFee = 0 when subtotal >= 500, else 40. Custom pizza unitPrice = (base + sauce + cheese + sum(vegetables)) * sizeMultiplier (small: 0.85, medium: 1.0, large: 1.3).
+Errors: 400 (validation or insufficient stock), 401, 404 (pizza not found)
+2. POST /api/orders/create
+Auth required: Yes | Role: user or admin
+Request Body (application/json):
+items: array (required)
+deliveryAddress (object, required):
+street (string, required, 3–200 chars)
+city (string, required, 2–80 chars)
+state (string, optional, max 80 chars)
+postalCode (string, required, 3–20 chars)
+phone (string, required, 7–20 chars)
+notes (string, optional, max 300 chars)
+paymentFlow (string, optional: "checkout_session" [default] | "payment_intent")
+successUrl (string, optional; only used for checkout_session; validated against CLIENT_URL origins)
+cancelUrl (string, optional; only used for checkout_session; validated against CLIENT_URL origins)
+Success (201) — Default (checkout_session):
+JSON
+{
+  "success": true,
+  "message": "Order created. Redirect user to Stripe checkoutUrl to complete payment.",
+  "data": {
+    "order": {
+      "_id": "674...",
+      "orderNumber": "PZ-20261201-A1B2C3",
+      "user": "674...",
+      "items": [ ... ],
+      "pricing": { "subtotal": 698, "tax": 34.9, "deliveryFee": 0, "totalAmount": 732.9 },
+      "deliveryAddress": { ... },
+      "notes": "",
+      "payment": {
+        "method": "stripe",
+        "status": "pending",
+        "currency": "inr",
+        "stripeCheckoutSessionId": "cs_test_...",
+        "stripePaymentIntentId": "",
+        "stripePaymentStatus": "unpaid",
+        "paidAt": null
+      },
+      "status": "Order Received",
+      "statusHistory": [
+        {
+          "status": "Order Received",
+          "updatedAt": "2026-12-01T08:00:00.000Z",
+          "updatedBy": "674...",
+          "note": "Order initialized awaiting Stripe payment"
+        }
+      ],
+      "stockDeducted": false
+    },
+    "paymentFlow": "checkout_session",
+    "sessionId": "cs_test_...",
+    "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_test_...",
+    "publishableKey": "pk_test_..."
+  }
+}
+Success (201) — paymentFlow: "payment_intent":
+Returns { order, paymentFlow: "payment_intent", paymentIntentId: "pi_...", clientSecret: "pi_..._secret_...", publishableKey }.
+Errors: 400, 401, 404, 503 (Stripe secret key missing)
+3. POST /api/orders/verify-payment
+Auth required: Yes | Role: user (order owner) or admin
+Request Body (application/json):
+Either { "sessionId": "cs_test_..." }
+OR { "paymentIntentId": "pi_..." }
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Stripe payment verified and order confirmed!",
+  "data": {
+    "order": {
+      "_id": "674...",
+      "orderNumber": "PZ-20261201-A1B2C3",
+      "payment": {
+        "method": "stripe",
+        "status": "paid",
+        "currency": "inr",
+        "stripeCheckoutSessionId": "cs_test_...",
+        "stripePaymentIntentId": "pi_...",
+        "stripePaymentStatus": "paid",
+        "paidAt": "2026-12-01T08:02:00.000Z"
+      },
+      "status": "Order Received",
+      "stockDeducted": true
+    }
+  }
+}
+(Idempotent: if already verified & stock deducted, returns 200 with "Payment already verified and order confirmed.")
+Errors: 400 (missing ID, payment unpaid/not succeeded, amount mismatch), 401, 403, 404, 409 (concurrent stock shortage), 503
+4. POST /api/orders/webhook
+Auth required: Stripe stripe-signature header (raw body parsed via express.raw({ type: 'application/json' }) in server.js, no JWT)
+Handled Events: checkout.session.completed, payment_intent.succeeded, payment_intent.payment_failed
+Success (200): { "received": true }
+Errors: 400 (missing/invalid signature), 503 (STRIPE_WEBHOOK_SECRET not set)
+5. GET /api/orders/my-orders
+Auth required: Yes | Role: user or admin
+Query Params (optional):
+includePending: "true" (by default only returns orders where payment.status === "paid")
+Success (200):
+JSON
+{
+  "success": true,
+  "count": 1,
+  "data": {
+    "orders": [ /* Order documents sorted newest first */ ]
+  }
+}
+6. GET /api/orders/:id
+Auth required: Yes | Role: user (order owner) or admin
+Success (200): { "success": true, "data": { "order": { ... } } } (populates user with name, email, phone)
+Errors: 400, 401, 403, 404
+7. GET /api/orders/:id/stream (SSE Live Status Stream)
+Auth required: Yes — accepts either Authorization: Bearer <token> header or ?token=<JWT> query parameter (protectStream middleware for browser EventSource)
+Role: user (order owner) or admin
+Response (Content-Type: text/event-stream):
+Emits event: status immediately on connect and whenever admin updates that order's status:
+Text
+event: status
+data: {"orderId":"674...","orderNumber":"PZ-20261201-A1B2C3","status":"In Kitchen","statusHistory":[...],"updatedAt":"2026-12-01T08:05:00.000Z"}
+Emits : heartbeat comment every 25 seconds.
+8. GET /api/orders
+Auth required: Yes | Role: admin
+Query Params (optional):
+status: one of Order Received, In Kitchen, Sent to Delivery, Delivered, Cancelled
+paymentStatus: "pending" | "paid" | "failed" | "refunded" (defaults to "paid" when omitted)
+search: string (case-insensitive regex on orderNumber)
+page: number (default 1)
+limit: number (default 25, max 100)
+Success (200):
+JSON
+{
+  "success": true,
+  "count": 1,
+  "total": 1,
+  "page": 1,
+  "pages": 1,
+  "data": {
+    "orders": [ /* Order documents with populated user { name, email, phone } */ ]
+  }
+}
+Errors: 400 (invalid status filter), 401, 403
+9. PATCH /api/orders/:id/status
+Auth required: Yes | Role: admin
+Request Body (application/json):
+status (string, required: "Order Received" | "In Kitchen" | "Sent to Delivery" | "Delivered" | "Cancelled")
+note (string, optional, max 200 chars)
+Success (200):
+JSON
+{
+  "success": true,
+  "message": "Order status updated to \"In Kitchen\".",
+  "data": { "order": { ... } }
+}
+Errors: 400 (invalid status, or trying to set non-Cancelled status when payment.status !== "paid"), 401, 403, 404
+4. Auth Flow Details
+User Registration: POST /api/auth/register creates role: "user", isVerified: false, generates both a 6-digit otp and a 64-hex-char rawToken (24-hour expiry), and sends an email containing both.
+Email Verification Link Format & What It Opens:
+Constructed in authController.js using the first URL in CLIENT_URL:
+Text
+<CLIENT_URL>/verify-email?token=<rawToken>
+The frontend route /verify-email should read token from the URL query string and send POST /api/auth/verify-email with { "token": "<rawToken>" } (or GET /api/auth/verify-email?token=<rawToken>), OR display a form for { "email", "otp" } to POST /api/auth/verify-email.
+Note: POST /api/auth/verify-email logs the user in immediately by returning data.token and data.user.
+User Login: POST /api/auth/login verifies role === "user", isVerified === true, and password; returns data.token and data.user.
+Forgot Password & Reset Password:
+POST /api/auth/forgot-password generates a 15-minute reset token and emails:
+Text
+<CLIENT_URL>/reset-password?token=<rawToken>
+The frontend route /reset-password should read token from the query string and submit POST /api/auth/reset-password with { "token": "<rawToken>", "password": "<newPassword>" }.
+Admin Login:
+POST /api/auth/admin/login is completely isolated from user login/registration. It returns data.token and data.user (role: "admin").
+POST /api/auth/admin/setup can bootstrap the first admin only when zero admin accounts exist in MongoDB.
+Where JWT Is Returned & How Frontend Must Send It:
+Returned in response.data.token (JSON body) on /verify-email, /login, /admin/setup, and /admin/login.
+Must be sent on every protected request via HTTP header:
+Text
+Authorization: Bearer <JWT>
+Exception for browser EventSource on GET /api/orders/:id/stream: native EventSource cannot set custom headers, so it may pass ?token=<JWT> as a query parameter (or use a fetch-based SSE client with the Authorization: Bearer <JWT> header).
+5. Order Flow & Real-Time Status
+Order Creation Lifecycle:
+Cart preview: POST /api/orders/preview (validates stock + calculates server-side totals).
+Order + Stripe initialization: POST /api/orders/create validates stock again and persists an Order document with payment.status: "pending", stockDeducted: false, and status: "Order Received".
+Payment confirmation: POST /api/orders/verify-payment (or Stripe webhook) verifies payment with Stripe, atomically deducts inventory, sets payment.status: "paid", stockDeducted: true, triggers low-stock check, sends confirmation email, and emits order:created.
+All Order Statuses (Exact Spelling from models/Order.js):
+"Order Received" (initial status)
+"In Kitchen"
+"Sent to Delivery"
+"Delivered"
+"Cancelled"
+(Note: orderController.js allows any valid status in ORDER_STATUSES on PATCH /api/orders/:id/status rather than blocking skipped steps, as long as payment.status === "paid" or status === "Cancelled".)
+How User Dashboard Gets Live Status:
+Option A — SSE Stream (Real-Time Push): GET /api/orders/:id/stream (listens to status events emitted when admin calls PATCH /api/orders/:id/status).
+Option B — Polling: Poll GET /api/orders/:id (single order) or GET /api/orders/my-orders (all user orders).
+Socket.io Status: socket.io is not installed or attached in server.js; utils/realtimeEmitter.js exports attachSocketIO(io) as an optional future hook only.
+6. Inventory Logic
+Admin Endpoints:
+GET /api/inventory
+POST /api/inventory
+PUT /api/inventory/:id
+PATCH /api/inventory/:id/stock
+DELETE /api/inventory/:id
+POST /api/inventory/check-low-stock
+Public Builder Endpoint:
+GET /api/pizzas/builder-options
+Item Categories:
+In InventoryItem schema (category enum): "base", "sauce", "cheese", "vegetable" (singular; GET /api/inventory also groups under data.grouped.base, .sauce, .cheese, .vegetable).
+In GET /api/pizzas/builder-options response (data keys): bases, sauces, cheeses, vegetables (plural).
+Low-Stock Threshold:
+Per-item lowStockThreshold if set (non-null number), otherwise falls back to process.env.LOW_STOCK_THRESHOLD, otherwise defaults to 20.
+Item is considered low stock when stock < effectiveThreshold (strictly less than).
+Stock Decrement & Alert Logic (utils/stockService.js):
+On order confirmation (finalizePaidOrder), ingredients are aggregated across all custom items (base, sauce, cheese, vegetables × quantity) and premade items (defaultIngredients × quantity).
+Deducted atomically per ingredient using InventoryItem.findOneAndUpdate({ _id, isAvailable: true, stock: { $gte: qty } }, { $inc: { stock: -qty } }). If any ingredient fails mid-way, prior deductions in that order are automatically rolled back.
+node-cron (LOW_STOCK_CRON, default */15 * * * *) + post-order/post-stock-update checks call checkAndNotifyLowStock(), emailing ADMIN_ALERT_EMAIL || ADMIN_EMAIL once per item (lowStockAlertSent: true) until restocked >= threshold (lowStockAlertSent resets to false).
+7. Stripe Integration Details
+Flow Supported:
+Default: Stripe Checkout Redirect (paymentFlow: "checkout_session" or omitted).
+Optional: Stripe PaymentIntent (paymentFlow: "payment_intent").
+Endpoint Creating Session / Intent:
+POST /api/orders/create
+Returns checkoutUrl + sessionId (for Checkout Session) or clientSecret + paymentIntentId (for PaymentIntent), plus publishableKey.
+success_url and cancel_url (Checkout Session):
+Defaults (using the first origin in CLIENT_URL, fallback http://localhost:5173):
+success_url: <CLIENT_URL>/order-success?session_id={CHECKOUT_SESSION_ID}&order_id=<order._id>
+cancel_url: <CLIENT_URL>/order-cancelled?order_id=<order._id>
+Frontend may pass custom successUrl / cancelUrl in POST /api/orders/create, which are accepted only if their protocol is http:/https: and their origin matches CLIENT_URL.
+How Payment Is Verified:
+Primary (Frontend Redirect): Frontend reads session_id from the /order-success URL and calls POST /api/orders/verify-payment with { "sessionId": "..." } (or { "paymentIntentId": "..." } if using PaymentIntent). The backend calls Stripe's API directly to verify payment_status === "paid" (or status === "succeeded") and amount match.
+Secondary (Webhook): POST /api/orders/webhook handles checkout.session.completed, payment_intent.succeeded, and payment_intent.payment_failed when STRIPE_WEBHOOK_SECRET is configured.
+When the Order Is Created:
+The Order document is created in MongoDB during POST /api/orders/create with payment.status: "pending" and stockDeducted: false.
+After Stripe payment succeeds and /verify-payment or /webhook runs, the same Order is updated to payment.status: "paid" and stockDeducted: true. (Note: GET /api/orders/my-orders and GET /api/orders hide pending orders by default unless includePending=true / paymentStatus=pending.)
+8. CORS Settings & Frontend .env Variable Names
+Backend CORS Settings (backend/server.js)
+Allowed Origins: Comma-separated list from CLIENT_URL env var; defaults to http://localhost:5173,http://localhost:3000.
+Credentials: true (Access-Control-Allow-Credentials: true).
+Allowed Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS.
+Allowed Headers: Content-Type, Authorization.
+Requests with no Origin header (curl, Postman, server-to-server) are allowed.
+.env Variable Names for Frontend (Vite)
+(No frontend code exists yet; these are the variable names the frontend will need—names only, never values):
+VITE_API_URL (e.g., backend base + /api prefix)
+VITE_STRIPE_PUBLISHABLE_KEY (only needed if using paymentFlow: "payment_intent" with Stripe Elements; for checkout_session redirect, POST /api/orders/create also returns publishableKey and checkoutUrl)
+9. Open Questions & Unverified Assumptions
+Please confirm the following before/while building the frontend:
+Stripe Payment Flow Preference: Do you want the frontend to use the default Stripe Checkout Redirect (checkoutUrl + /order-success page calling POST /api/orders/verify-payment), or Stripe Elements (payment_intent) embedded on your own checkout page?
+Currency Display: Backend STRIPE_CURRENCY defaults to inr and seeded pizza/ingredient prices (229, 349, 499, 40 delivery fee, 500 free-delivery threshold) are scaled for INR. Will the frontend keep INR, or change STRIPE_CURRENCY to USD (which would also affect whether seedData.js prices should be adjusted)?
+Frontend Routes for Email Links: Backend emails currently hardcode the paths /verify-email?token=... and /reset-password?token=... under CLIENT_URL. Should the frontend use those exact route paths?
+Live Order Tracking Method: Will the frontend use the existing SSE endpoint (GET /api/orders/:id/stream), REST polling (GET /api/orders/:id), or do you plan to install Socket.io later?
+User Profile / Address Editing: The User model has phone and address, and POST /api/orders/create expects deliveryAddress on each order, but there is currently no PUT /api/auth/me (profile/address update) endpoint. Should users enter their delivery address per order, or will you need a profile update route added later?
+Order Cancellation / Pagination on User Orders: GET /api/orders/my-orders returns all paid orders without pagination, and there is no user-facing cancel-order endpoint (PATCH /api/orders/:id/status is admin-only, and cancelling does not automatically refund Stripe or restore deducted stock). Should users be prevented from cancelling once paid, or is refund/restock logic needed later?
+Admin Setup Flow in UI: Should the frontend include a UI screen for one-time POST /api/auth/admin/setup, or will admins always be seeded/configured via .env and only see a login screen (POST /api/auth/admin/login)?
+Frontend Port: Which exact local port will the frontend run on (e.g., 5173 for Vite or 3000) so CLIENT_URL in backend/.env matches?
